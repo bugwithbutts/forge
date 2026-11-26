@@ -20,8 +20,8 @@ export interface HealthStatus {
 
 // --- id диалога: свой у каждой вкладки, переживает F5 -----------------------
 
-const KEY = 'psb.conversationId'
-const TAB_MARKER = 'psb-tab'
+const KEY = 'assistant.conversationId'
+const TAB_MARKER = 'assistant-tab'
 
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

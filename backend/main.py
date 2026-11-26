@@ -1,4 +1,4 @@
-"""FastAPI-бэкенд чат-бота «Юридический ассистент ПСБ».
+"""FastAPI-бэкенд чат-бота «Ассистент».
 
 Диалог живёт в памяти процесса: фронт присылает только новый вопрос и
 ``conversation_id``, а бэкенд сам собирает историю в строку для агента.
@@ -158,7 +158,7 @@ async def lifespan(_: FastAPI):
         warmup_task.cancel()
 
 
-app = FastAPI(title="PSB Legal Assistant API", lifespan=lifespan)
+app = FastAPI(title="Assistant API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -361,7 +361,7 @@ async def _stream(
 
 @app.get("/")
 def root() -> dict:
-    return {"service": "PSB Legal Assistant API", "docs": "/docs"}
+    return {"service": "Assistant API", "docs": "/docs"}
 
 
 @app.get("/api/health")
