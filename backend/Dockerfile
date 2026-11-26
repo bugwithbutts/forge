@@ -30,4 +30,7 @@ COPY dataset/result_chunks.csv ./dataset/result_chunks.csv
 # монтирует ./models в /app/models, а запасная копия уже лежит в /opt/models.
 WORKDIR /app/backend
 EXPOSE 8000
+
+ENTRYPOINT ["/bin/sh", "/app/backend/docker-entrypoint.sh"]
+
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
