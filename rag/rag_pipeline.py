@@ -209,7 +209,7 @@ class RAG:
 
 
 def main():
-    # merge_chunk_csvs("/home/bibeda/psb-rag/llm_index", "/home/bibeda/psb-rag/index.csv", "/home/bibeda/psb-rag/result_chunks.csv")
+    # merge_chunk_csvs("/home/bibeda/assistant-rag/llm_index", "/home/bibeda/assistant-rag/index.csv", "/home/bibeda/assistant-rag/result_chunks.csv")
     rag = RAG(RAGConfig())
     docs = "./dataset/result_chunks.csv"
     docs = pd.read_csv(docs)
@@ -220,7 +220,7 @@ def main():
     # result = rag.do_rerank(QUERY, result)
 
     print(result[0])
-    # docks = "/home/bibeda/psb-rag/result_chunks.csv"
+    # docks = "/home/bibeda/assistant-rag/result_chunks.csv"
     # docs = pd.read_csv(docks)
 
     # print(docs[docs["chunk"].str.len() <= 50])

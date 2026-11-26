@@ -23,7 +23,7 @@ interface Message {
 const WELCOME: Message = {
   id: 'welcome',
   role: 'assistant',
-  content: 'Здравствуйте! Я — юридический ассистент ПСБ. Задайте вопрос.',
+  content: 'Здравствуйте! Я — ассистент. Задайте вопрос.',
   timestamp: Date.now(),
 }
 
@@ -225,10 +225,10 @@ function Header({
     <header className="header">
       <div className="header-brand">
         <div className="brand-logo" aria-hidden="true">
-          <span>ПСБ</span>
+          <span>А</span>
         </div>
         <div className="brand-text">
-          <h1>Юридический ассистент</h1>
+          <h1>Ассистент</h1>
         </div>
       </div>
       <div className="header-controls">
@@ -262,7 +262,7 @@ function MessageBubble({ message }: { message: Message }) {
     <article className={`msg ${isUser ? 'msg-user' : 'msg-assistant'}`}>
       {!isUser && (
         <div className="avatar" aria-hidden="true">
-          ПСБ
+          А
         </div>
       )}
       <div className="bubble">
