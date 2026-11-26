@@ -42,11 +42,15 @@ class ChunkModel(Base):
 
 
 
+def create_schema(connection):
+    connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    Base.metadata.create_all(bind=connection)
+
+
 def main():
     with engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        Base.metadata.create_all(bind=connection)
-    print("Таблицы успешно созданы")
+        create_schema(connection)
+    print("Таблицы готовы")
 
 
 if __name__ == "__main__":

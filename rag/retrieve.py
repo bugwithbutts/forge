@@ -8,8 +8,7 @@ from pathlib import Path
 
 from rag.config import RAGConfig
 from rag.index.bm25 import BM25Retriever
-from rag.index.contracts import RetrievedChunk
-from rag.index.faiss_dense import DenseRetriever, build_faiss_index
+from rag.index.contracts import RetrievedChunk, Retriever
 from rag.index.hybrid import HybridRetriever
 # from rag.ingest.load_dataset import load_documents_from_slice
 from rag.ingest.schema import Chunk
@@ -21,6 +20,8 @@ def build_retrievers(
     chunks: Iterable[Chunk],
     config: RAGConfig,
     embedder: object,
+    *,
+    dense_retriever: Retriever | None = None,
 ) -> dict[str, object]:
 
 
@@ -32,23 +33,23 @@ def build_retrievers(
     retrievers["bm25"] = bm25
 
     if config.use_dense:
-        index, chunk_order = build_faiss_index(
-            chunk_list,
-            config.embedder.encode_passages,
-            min_chunk_chars=config.min_chunk_chars,
-        )
+        if dense_retriever is None:
+            from rag.index.faiss_dense import DenseRetriever, build_faiss_index
 
-
-        embed_name = embedder.__class__.__name__
-        logger.info("Dense retriever: embedder=%s, dim=%s", embed_name, index.d)
-        dense = DenseRetriever(
-            index=index,
-            chunks=chunk_order,
-            embed_passage=config.embedder.encode_passages,
-            embed_query=config.embedder.encode_queries,
-        )
-
-        retrievers["dense"] = dense
+            index, chunk_order = build_faiss_index(
+                chunk_list,
+                config.embedder.encode_passages,
+                min_chunk_chars=config.min_chunk_chars,
+            )
+            embed_name = embedder.__class__.__name__
+            logger.info("Dense retriever: embedder=%s, dim=%s", embed_name, index.d)
+            dense_retriever = DenseRetriever(
+                index=index,
+                chunks=chunk_order,
+                embed_passage=config.embedder.encode_passages,
+                embed_query=config.embedder.encode_queries,
+            )
+        retrievers["dense"] = dense_retriever
 
     if config.use_hybrid and config.use_dense:
         retrievers["hybrid"] = HybridRetriever(

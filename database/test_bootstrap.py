@@ -11,32 +11,30 @@ from uuid import uuid4
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import sessionmaker
 
 from database import bootstrap
 from database.connection import engine
 from database.create_tables import ChunkModel
+from rag.config import RAGConfig
+from rag.index.pgvector_dense import PgvectorRetriever
+from rag.rag_pipeline import RAG
 
 
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
         schema = "test_bootstrap_" + uuid4().hex
+        self.schema = schema
         with engine.begin() as connection:
             connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
         self.addCleanup(self.drop_schema, schema)
         self.test_engine = engine.execution_options(schema_translate_map={None: schema})
         self.sessions = sessionmaker(bind=self.test_engine, expire_on_commit=False)
-        for target in (
-            "database.bootstrap.engine",
-            "database.create_tables.engine",
-        ):
-            patcher = patch(target, self.test_engine)
+        for module in ("database.bootstrap", "database.connection", "database.import_csv"):
+            patcher = patch(f"{module}.SessionLocal", self.sessions)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch("database.import_csv.SessionLocal", self.sessions)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
         self.frame = pd.DataFrame([
             {"title": "doc", "chunk": f"text {i}", "metadata": "info", "head": "head"}
@@ -64,9 +62,36 @@ class BootstrapTests(unittest.TestCase):
     def test_first_start_imports_and_second_start_skips(self):
         self.run_bootstrap()
         self.assertEqual(self.count(), 3)
-        with patch("database.import_csv.import_chunks") as importer:
+        self.embedder.encode_passages.reset_mock()
+        with patch("database.bootstrap.insert_chunks") as importer:
             bootstrap.main()
         importer.assert_not_called()
+        self.embedder.encode_passages.assert_not_called()
+        self.assertEqual(self.count(), 3)
+
+    def test_hybrid_search_uses_postgres_vectors_and_encodes_only_queries(self):
+        self.run_bootstrap()
+        rag = RAG(RAGConfig(use_reranker=False))
+        self.embedder.encode_passages.reset_mock()
+        self.embedder.encode_queries.return_value = np.full((1, 384), 0.1)
+        rag.embedder = self.embedder
+
+        rag.build_from_database()
+        hits = rag.search_chunks("text 1")
+
+        self.assertIsInstance(rag.retrievers["dense"], PgvectorRetriever)
+        self.embedder.encode_passages.assert_not_called()
+        self.embedder.encode_queries.assert_called_once_with(["text 1"])
+        self.assertIn("text 1", [hit.text for hit in hits])
+        self.assertEqual(len(hits), 3)
+
+    def test_manual_import_skips_populated_table_before_reading_csv(self):
+        from database.import_csv import import_chunks
+
+        self.run_bootstrap()
+        self.embedder.encode_passages.reset_mock()
+        import_chunks("does-not-exist.csv", self.config)
+        self.embedder.encode_passages.assert_not_called()
         self.assertEqual(self.count(), 3)
 
     def test_failed_import_rolls_back_and_retry_succeeds(self):
@@ -75,7 +100,7 @@ class BootstrapTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(RuntimeError, "embedding failed"):
             self.run_bootstrap()
-        self.assertEqual(self.count(), 0)
+        self.assertFalse(inspect(engine).has_table("chunks", schema=self.schema))
         self.embedder.encode_passages.side_effect = lambda texts: np.full((len(texts), 384), 0.1)
         self.run_bootstrap()
         self.assertEqual(self.count(), 3)

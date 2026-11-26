@@ -1,3 +1,10 @@
+# Веса собираются независимо от зависимостей приложения.
+FROM python:3.11-slim AS embedding-model
+
+RUN pip install --no-cache-dir huggingface-hub
+RUN HF_HUB_DISABLE_PROGRESS_BARS=1 \
+    python -c "from huggingface_hub import snapshot_download; snapshot_download('intfloat/multilingual-e5-small', local_dir='/opt/models/multilingual-e5-small', ignore_patterns=['*.bin', '*.onnx', '*.h5', '*.msgpack', 'onnx/*', 'openvino/*', '.cache/*'])"
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -8,6 +15,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Запасная копия для запуска без модели в ./models.
+COPY --from=embedding-model /opt/models /opt/models
+
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
@@ -15,8 +25,9 @@ COPY backend ./backend
 COPY rag ./rag
 COPY script ./script
 COPY agents ./agents
+COPY database ./database
 
-# Готовый корпус чанков: из него строится индекс на старте.
+# Корпус для первого импорта в PostgreSQL.
 COPY dataset/result_chunks.csv ./dataset/result_chunks.csv
 
 WORKDIR /app/backend

@@ -2,36 +2,31 @@
 
 from pathlib import Path
 
-from sqlalchemy import func, select, text
-
-from database.connection import engine
-from database.create_tables import ChunkModel, main as create_tables
+from database.connection import SessionLocal
+from database.create_tables import create_schema
+from database.import_csv import import_required, insert_chunks, lock_import
 
 
 def main():
-    # Общая блокировка для одновременного старта нескольких backend.
-    # Транзакционная блокировка автоматически снимается и при ошибке.
-    with engine.begin() as connection:
-        connection.execute(text("SELECT pg_advisory_xact_lock(7348201601)"))
-        create_tables()
-        count = connection.scalar(select(func.count()).select_from(ChunkModel))
-        if count:
-            print(f"В БД уже есть {count} чанков, импорт пропущен", flush=True)
+    print("[database] Проверяем схему и наличие чанков в PostgreSQL", flush=True)
+    with SessionLocal.begin() as session:
+        lock_import(session)
+        create_schema(session.connection())
+        if not import_required(session):
             return
 
-        # Модели нужны только для первоначального импорта.
-        from database.import_csv import import_chunks
         from rag.config import RAGConfig
 
-        model_path = Path("/app/models/multilingual-e5-small")
+        repo_root = Path(__file__).resolve().parents[1]
+        model_path = repo_root / "models" / "multilingual-e5-small"
         if not (model_path / "config.json").is_file():
             model_path = Path("/opt/models/multilingual-e5-small")
         config = RAGConfig(embedding_model=str(model_path), use_reranker=False)
-        print("БД пуста, загружаем исходный корпус CSV", flush=True)
-        import_chunks("/app/dataset/result_chunks.csv", config)
-        count = connection.scalar(select(func.count()).select_from(ChunkModel))
-        if not count:
+        print(f"[database] БД пуста, начинаем импорт CSV. Модель: {model_path}", flush=True)
+        imported = insert_chunks(session, str(repo_root / "dataset" / "result_chunks.csv"), config)
+        if not imported:
             raise RuntimeError("После импорта таблица chunks осталась пустой")
+    print(f"[database] Импорт завершён, сохранено чанков: {imported}", flush=True)
 
 
 if __name__ == "__main__":
