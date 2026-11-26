@@ -92,7 +92,8 @@ class AgentServiceTest(unittest.TestCase):
 
         self.assertIn("[Договор]", answer)
         self.assertIn("Ответ по документу", answer)
-        self.assertNotIn("Источники:", answer)
+        self.assertEqual(answer.count("Источники:"), 1)
+        self.assertIn("- Договор", answer)
         self.assertNotIn("doc_id", answer)
 
     def test_async_answer_returns_result(self) -> None:

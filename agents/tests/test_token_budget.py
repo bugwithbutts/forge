@@ -104,6 +104,22 @@ class ExtractUsageTest(unittest.TestCase):
         self.assertEqual(usage.output_tokens, 20)
         self.assertEqual(usage.total_tokens, 120)
 
+    def test_malformed_usage_falls_back_to_estimate(self) -> None:
+        response = SimpleNamespace(
+            usage_metadata={
+                "input_tokens": "abc",
+                "output_tokens": "def",
+                "total_tokens": "ghi",
+            }
+        )
+        messages = [SystemMessage(content="а" * 17)]
+
+        usage = extract_usage(response, messages, "б")
+
+        self.assertEqual(usage.input_tokens, 10)
+        self.assertEqual(usage.output_tokens, 1)
+        self.assertEqual(usage.total_tokens, 11)
+
 
 class ChatCompletionBudgetTest(unittest.TestCase):
     def test_records_actual_usage(self) -> None:
@@ -131,6 +147,36 @@ class ChatCompletionBudgetTest(unittest.TestCase):
 
         self.assertEqual(result, "ответ")
         self.assertEqual(usage[0].total_tokens, 15)
+
+    def test_configured_max_tokens_caps_explicit_limit(self) -> None:
+        fake_llm = SimpleNamespace(
+            invoke=Mock(return_value=SimpleNamespace(content="ответ"))
+        )
+        with (
+            patch("agents.llm.ChatOpenAI", return_value=fake_llm) as chat_openai,
+        ):
+            _chat_completion(
+                settings=make_settings(llm_max_tokens=64),
+                messages=[SystemMessage(content="промпт")],
+                max_tokens=500,
+            )
+
+        self.assertEqual(chat_openai.call_args.kwargs["max_tokens"], 64)
+
+    def test_configured_max_tokens_is_used_in_budget_check(self) -> None:
+        fake_llm = SimpleNamespace(
+            invoke=Mock(return_value=SimpleNamespace(content="ответ"))
+        )
+        with patch("agents.llm.ChatOpenAI", return_value=fake_llm) as chat_openai:
+            result = _chat_completion(
+                settings=make_settings(llm_max_tokens=100),
+                messages=[SystemMessage(content="а" * 1000)],
+                max_tokens=500,
+                budget_remaining=700,
+            )
+
+        self.assertEqual(result, "ответ")
+        self.assertEqual(chat_openai.call_args.kwargs["max_tokens"], 100)
 
     def test_skips_call_when_budget_is_exhausted(self) -> None:
         usage: list[TokenUsage] = []

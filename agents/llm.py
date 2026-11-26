@@ -116,6 +116,14 @@ def ensure_llm_configured(settings: Settings) -> None:
         )
 
 
+def _effective_max_tokens(settings: Settings, max_tokens: int | None) -> int | None:
+    if max_tokens is None:
+        return settings.llm_max_tokens
+    if settings.llm_max_tokens is None:
+        return max_tokens
+    return min(max_tokens, settings.llm_max_tokens)
+
+
 def _build_llm(
     settings: Settings,
     *,
@@ -131,7 +139,7 @@ def _build_llm(
         "timeout": _LLM_TIMEOUT_SECONDS,
         "max_retries": _LLM_MAX_RETRIES,
     }
-    tokens = settings.llm_max_tokens if max_tokens is None else max_tokens
+    tokens = _effective_max_tokens(settings, max_tokens)
     if tokens is not None:
         kwargs["max_tokens"] = tokens
     return ChatOpenAI(**kwargs)
@@ -153,12 +161,13 @@ def _chat_completion(
     Ошибка API, сбой сети или пустой ответ обрабатываются мягко: пустая
     строка, вызывающий код сам выбирает безопасный fallback.
 
-    Промпт и сырой ответ модели логируются на уровне INFO.
+    На уровне INFO логируются только метаданные вызова, без текста промпта
+    и сырого ответа.
     """
     ensure_llm_configured(settings)
 
     estimated_input = estimate_messages_tokens(messages)
-    output_reserve = max_tokens or settings.llm_max_tokens or 0
+    output_reserve = _effective_max_tokens(settings, max_tokens) or 0
     if (
         budget_remaining is not None
         and estimated_input + output_reserve > budget_remaining
@@ -180,8 +189,13 @@ def _chat_completion(
         settings.llm_model,
         settings.llm_base_url,
     )
-    for message in messages:
-        logger.info("[%s] промпт [%s]:\n%s", label, message.type, message.content)
+    logger.info(
+        "[%s] промпт: сообщений=%s типы=%s символов=%s",
+        label,
+        len(messages),
+        [message.type for message in messages],
+        sum(len(str(getattr(message, "content", ""))) for message in messages),
+    )
 
     try:
         llm = _build_llm(settings, temperature=temperature, max_tokens=max_tokens)
@@ -204,18 +218,13 @@ def _chat_completion(
             exc,
         )
         if usage_sink is not None:
-            usage_sink.append(
-                TokenUsage(
-                    input_tokens=estimated_input,
-                    total_tokens=estimated_input,
-                )
-            )
+            usage_sink.append(TokenUsage(skipped=True))
         return ""
 
     logger.info(
-        "[%s] LLM ответ (сырой):\n%s",
+        "[%s] LLM ответ: символов=%s",
         label,
-        getattr(response, "content", ""),
+        len(str(getattr(response, "content", ""))),
     )
     logger.info("[%s] LLM вызов завершён за %.2f c", label, time.monotonic() - started_at)
 
@@ -373,9 +382,10 @@ def _clean_rewrite(value: str) -> str:
 
 def no_data_answer(question: str) -> str:
     """Честный отказ, когда в базе знаний нет подтверждённых сведений."""
+    del question
     return (
-        f"В предоставленной базе знаний нет документов, подтверждающих ответ "
-        f"на вопрос «{question}». Я не могу отвечать по памяти. "
+        "В предоставленной базе знаний нет документов, подтверждающих ответ "
+        "на ваш вопрос. Я не могу отвечать по памяти. "
         "Уточните вопрос или обратитесь к профильному специалисту."
     )
 
@@ -549,11 +559,9 @@ def fallback_grade(
             )
         )
 
-    overall = "none"
-    if grades and all(grade.coverage == "full" for grade in grades):
-        overall = "full"
-    elif any(grade.coverage in {"full", "partial"} for grade in grades):
-        overall = "partial"
+    overall = (
+        "partial" if any(grade.coverage == "partial" for grade in grades) else "none"
+    )
 
     missing = [
         aspect
@@ -563,9 +571,7 @@ def fallback_grade(
     return RetrievalGradeResult(
         subqueries=grades,
         overall=overall,
-        evidence_type=(
-            "direct" if overall == "full" else "related" if overall == "partial" else "none"
-        ),
+        evidence_type="related" if overall == "partial" else "none",
         missing_required_aspects=list(dict.fromkeys(missing)),
     )
 
@@ -1022,6 +1028,17 @@ def verify_answer(
     ):
         parsed = parsed.model_copy(
             update={"verdict": "refuse", "core_answer_supported": False}
+        )
+
+    if parsed.verdict == "pass" and not _citations_valid(answer, contexts):
+        parsed = parsed.model_copy(
+            update={
+                "verdict": "refuse",
+                "grounded": False,
+                "citation_ok": False,
+                "core_answer_supported": False,
+                "reason": "Ссылки не подтверждены контекстом.",
+            }
         )
 
     return parsed

@@ -10,7 +10,6 @@ from typing import Any
 
 from agents.config import Settings
 from agents.logging_setup import setup_logging
-# from agents.rag import SearchFn
 from agents.service import AgentService
 
 __all__ = ["build_local_service"]
@@ -23,8 +22,8 @@ def build_local_service(
     """Собрать агент, подключённый к готовому RAG-индексу.
 
     Перед сборкой включает локальное логирование: консоль + файл
-    ``logs/llm_<время запуска>.log``. Файл отключается переменной
-    ``LLM_LOG_FILE=off``; итоговое решение эту функцию не вызывает.
+    ``logs/llm_<время запуска>.log`` с метаданными вызовов. Файл отключается
+    переменной ``LLM_LOG_FILE=off``. Backend эту функцию не вызывает.
     """
     setup_logging()
     return AgentService(

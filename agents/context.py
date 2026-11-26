@@ -478,12 +478,8 @@ def normalize_chunk(chunk: Any, subquery_id: int) -> ContextChunk | None:
     )
 
 
-def merge_contexts(chunks: list[ContextChunk], max_chunks: int = 0) -> list[ContextChunk]:
-    """Дедуплицировать фрагменты, сохранив порядок выдачи RAG.
-
-    ``max_chunks`` оставлен в сигнатуре для совместимости, но намеренно не
-    применяется: количество результатов определяет retrieval/reranker.
-    """
+def merge_contexts(chunks: list[ContextChunk]) -> list[ContextChunk]:
+    """Дедуплицировать фрагменты, сохранив порядок выдачи RAG."""
     merged: dict[str, ContextChunk] = {}
     for chunk in chunks:
         if not chunk.text.strip():
@@ -752,15 +748,8 @@ def _compact_groups(
     return groups
 
 
-def format_context(chunks: list[ContextChunk], max_chars: int = 0) -> str:
-    """Передать все чанки в исходном порядке без обрезки.
-
-    ``max_chars`` оставлен для совместимости со старыми вызывающими кодами.
-    Он намеренно игнорируется: отбор и количество чанков определяются RAG и
-    реранкером, а не повторно агентом. Соседние непрерывные чанки только
-    компактно объединяются, сохраняя исходные ``chunk_ids``.
-    """
-    del max_chars
+def format_context(chunks: list[ContextChunk]) -> str:
+    """Передать все чанки в исходном порядке без обрезки."""
     blocks: list[str] = []
     for doc_id, group in _compact_groups(chunks):
         block = _format_document(doc_id, group)
@@ -772,10 +761,8 @@ def format_context(chunks: list[ContextChunk], max_chars: int = 0) -> str:
 def format_grouped_context(
     subqueries: list[Any],
     chunks: list[ContextChunk],
-    max_chars: int = 0,
 ) -> str:
     """Сгруппировать все найденные чанки по подзапросам без обрезки."""
-    del max_chars
     blocks: list[str] = []
     assigned: set[int] = set()
 

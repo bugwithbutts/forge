@@ -269,6 +269,7 @@ class GradeRetrievalTest(unittest.TestCase):
             )
 
         self.assertEqual(result.overall, "partial")
+        self.assertEqual(result.evidence_type, "related")
 
 
 class RewriteSubqueryTest(unittest.TestCase):
@@ -363,6 +364,23 @@ class VerifyAnswerTest(unittest.TestCase):
 
         self.assertEqual(result.verdict, "pass")
 
+    def test_pass_without_valid_citation_becomes_refusal(self) -> None:
+        raw = (
+            '{"verdict":"pass","grounded":true,"citation_ok":true,'
+            '"core_answer_supported":true,"reason":"ok"}'
+        )
+        with patch("agents.llm._chat_completion", new=Mock(return_value=raw)):
+            result = verify_answer(
+                "вопрос",
+                "Ответ без ссылки",
+                [make_context()],
+                settings=make_settings(),
+            )
+
+        self.assertEqual(result.verdict, "refuse")
+        self.assertFalse(result.core_answer_supported)
+        self.assertIn("Ссылки", result.reason)
+
     def test_pass_with_unsupported_core_becomes_refusal(self) -> None:
         raw = (
             '{"verdict":"pass","grounded":true,"citation_ok":true,'
@@ -448,7 +466,7 @@ class ChatCompletionTest(unittest.TestCase):
 
 
 class ChatCompletionLoggingTest(unittest.TestCase):
-    def test_logs_prompt_and_raw_response(self) -> None:
+    def test_logs_call_metadata_without_prompt_or_response(self) -> None:
         fake_llm = SimpleNamespace(
             invoke=Mock(return_value=SimpleNamespace(content="сырой ответ"))
         )
@@ -465,8 +483,10 @@ class ChatCompletionLoggingTest(unittest.TestCase):
         self.assertEqual(result, "сырой ответ")
         logs = "\n".join(captured.output)
         self.assertIn("[test] LLM запрос", logs)
-        self.assertIn("системный промпт", logs)
-        self.assertIn("сырой ответ", logs)
+        self.assertNotIn("системный промпт", logs)
+        self.assertNotIn("сырой ответ", logs)
+        self.assertIn("[test] промпт: сообщений=1", logs)
+        self.assertIn("[test] LLM ответ: символов=11", logs)
         self.assertIn("LLM вызов завершён", logs)
 
     def test_api_error_is_soft_and_logged(self) -> None:

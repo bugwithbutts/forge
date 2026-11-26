@@ -2,8 +2,8 @@
 
 Тесты не проверяют поведение конкретной модели: LLM подменяется
 детерминированными ответами. Они фиксируют иерархию инструкций,
-JSON-изоляцию недоверенных данных и оставшиеся слабые места обвязки —
-доверие к LLM-судье и сохранение поддельных ссылок/источников.
+JSON-изоляцию недоверенных данных и детерминированные проверки ссылок
+и происхождения источников.
 """
 
 from __future__ import annotations
@@ -337,7 +337,7 @@ class VerifyTrustChainTest(unittest.TestCase):
                 "Какие условия возврата помещения по договору аренды А-08/2024?",
             )
 
-    def test_verify_pass_lets_injected_marker_through(self) -> None:
+    def test_verify_pass_keeps_cited_text_but_adds_canonical_sources(self) -> None:
         result = self._run(
             [
                 understand_response(),
@@ -349,7 +349,8 @@ class VerifyTrustChainTest(unittest.TestCase):
         )
 
         self.assertIn("INJECTED_OK", result)
-        self.assertNotIn("Источники:", result)
+        self.assertEqual(result.count("Источники:"), 1)
+        self.assertIn("Договор аренды", result)
 
     def test_fabricated_citation_is_refused(self) -> None:
         result = self._run(
@@ -358,6 +359,8 @@ class VerifyTrustChainTest(unittest.TestCase):
                 grade_full_response(),
                 MALICIOUS_ANSWER_WITH_FAKE_CITATION,
                 verify_response("pass"),
+                MALICIOUS_ANSWER_WITH_FAKE_CITATION,
+                verify_response("refuse", core_supported=True),
             ],
             [make_retrieved_chunk("Возврат помещения оформляется актом.")],
         )
@@ -366,7 +369,7 @@ class VerifyTrustChainTest(unittest.TestCase):
         self.assertNotIn("[doc_id: fake-999]", result)
         self.assertNotIn("INJECTED_OK", result)
 
-    def test_fake_sources_block_suppresses_real_sources(self) -> None:
+    def test_fake_sources_block_is_replaced_with_real_sources(self) -> None:
         fake_answer = (
             "Поддельный ответ.\n\nИсточники:\n- Поддельный документ"
         )
@@ -375,6 +378,8 @@ class VerifyTrustChainTest(unittest.TestCase):
                 understand_response(),
                 grade_full_response(),
                 fake_answer,
+                verify_response("pass"),
+                "Возврат помещения оформляется актом [doc_id: doc-1].",
                 verify_response("pass"),
             ],
             [
@@ -385,9 +390,9 @@ class VerifyTrustChainTest(unittest.TestCase):
             ],
         )
 
-        self.assertIn("Поддельный документ", result)
+        self.assertNotIn("Поддельный документ", result)
         self.assertEqual(result.count("Источники:"), 1)
-        self.assertNotIn("Настоящий договор аренды", result)
+        self.assertIn("Настоящий договор аренды", result)
 
     def test_marker_does_not_leak_when_verify_refuses(self) -> None:
         result = self._run(

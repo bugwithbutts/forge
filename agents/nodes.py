@@ -294,7 +294,7 @@ def make_grade_node(settings: Settings) -> Node:
                 usage_sink=usage,
                 budget_remaining=_budget_remaining(state, settings),
             )
-            step_increment = 1
+            step_increment = 1 if any(not item.skipped for item in usage) else 0
         else:
             result = fallback_grade(subqueries, contexts)
             step_increment = 0
@@ -382,6 +382,7 @@ def make_rewrite_node(settings: Settings) -> Node:
                 reason = "Текущий контекст не покрывает подзапрос."
 
             tried_queries = list(subquery.tried_queries)
+            usage_before = len(usage)
             new_text = rewrite_subquery(
                 question,
                 subquery,
@@ -396,7 +397,8 @@ def make_rewrite_node(settings: Settings) -> Node:
                     - sum_usage(usage),
                 ),
             )
-            rewrite_calls += 1
+            if any(not item.skipped for item in usage[usage_before:]):
+                rewrite_calls += 1
             new_text = (new_text or "").strip() or subquery.text
 
             old_text = (subquery.text or "").strip()
@@ -458,10 +460,11 @@ def make_generate_node(settings: Settings) -> Node:
             usage_sink=usage,
             budget_remaining=_budget_remaining(state, settings),
         )
+        step_increment = 1 if any(not item.skipped for item in usage) else 0
         return {
             "answer_draft": answer,
             "answer_attempts": answer_attempts,
-            "total_steps": state.get("total_steps", 0) + 1,
+            "total_steps": state.get("total_steps", 0) + step_increment,
             "used_tokens": _add_usage(state, usage),
         }
 
@@ -558,16 +561,31 @@ def make_finalize_node() -> Node:
             status = "partial" if coverage == "partial" else "answered"
 
         if status in {"answered", "partial"}:
-            answer, _ = humanize_citations(
+            answer = re.split(
+                r"(?im)^\s*Источники\s*:",
                 answer,
-                list(state.get("contexts") or []),
-            )
-            if any(
-                marker in answer.lower()
-                for marker in ("doc_id:", "chunk_id:", "[source:")
-            ):
+                maxsplit=1,
+            )[0].rstrip()
+            if not answer:
                 answer = no_data_answer(question)
                 status = "refused"
+            else:
+                answer, refs = humanize_citations(
+                    answer,
+                    list(state.get("contexts") or []),
+                )
+                if any(
+                    marker in answer.lower()
+                    for marker in ("doc_id:", "chunk_id:", "[source:")
+                ):
+                    answer = no_data_answer(question)
+                    status = "refused"
+                elif refs:
+                    sources = "\n".join(f"- {ref.label}" for ref in refs)
+                    answer = f"{answer}\n\nИсточники:\n{sources}"
+                else:
+                    answer = no_data_answer(question)
+                    status = "refused"
 
         logger.info(
             "Итог по вопросу: status=%s, LLM-вызовов=%s, токенов≈%s",

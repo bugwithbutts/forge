@@ -9,6 +9,7 @@ from agents.config import Settings
 from agents.nodes import (
     make_finalize_node,
     make_generate_node,
+    make_grade_node,
     make_retrieve_node,
     make_rewrite_node,
     make_understand_node,
@@ -109,6 +110,14 @@ def make_verify(
         citation_ok=True,
         core_answer_supported=core_supported,
     )
+
+
+def make_rewrite_mock(text: str) -> Mock:
+    def rewrite(*_args, **kwargs):
+        kwargs["usage_sink"].append(TokenUsage(total_tokens=1))
+        return text
+
+    return Mock(side_effect=rewrite)
 
 
 class RetrieveNodeTest(unittest.TestCase):
@@ -386,6 +395,16 @@ class FinalizeNodeTest(unittest.TestCase):
         self.assertIn("[Документ]", result["answer"])
         self.assertNotIn("doc_id:", result["answer"])
 
+    def test_model_sources_block_is_replaced_with_canonical_sources(self) -> None:
+        result = self._run(
+            answer_draft="Ответ [doc_id: doc-1]\n\nИсточники:\n- Подделка",
+        )
+
+        self.assertEqual(result["status"], "answered")
+        self.assertIn("[Документ]", result["answer"])
+        self.assertEqual(result["answer"].count("Источники:"), 1)
+        self.assertNotIn("Подделка", result["answer"])
+
     def test_partial_coverage_downgrades_to_partial(self) -> None:
         result = self._run(coverage="partial")
 
@@ -569,6 +588,71 @@ class GraphFlowTest(unittest.TestCase):
 
         self.assertEqual(result["total_steps"], 3)
 
+    def test_skipped_grade_does_not_consume_step(self) -> None:
+        def skipped(_question, _subqueries, _contexts, *, usage_sink, **_kwargs):
+            usage_sink.append(TokenUsage(skipped=True))
+            return make_grade("full")
+
+        self._patch("grade_retrieval", Mock(side_effect=skipped))
+        result = make_grade_node(self.settings)(
+            {
+                "query": "налоги",
+                "subqueries": [
+                    SubQuery(id=1, text="налоги", part_ids=[1], kind="fact")
+                ],
+                "contexts": [
+                    ContextChunk(doc_id="doc-1", chunk_id="chunk-1", subquery_ids=[1])
+                ],
+                "total_steps": 3,
+                "used_tokens": 0,
+            }
+        )
+
+        self.assertEqual(result["total_steps"], 3)
+
+    def test_skipped_generate_does_not_consume_step(self) -> None:
+        def skipped(*_args, **kwargs):
+            kwargs["usage_sink"].append(TokenUsage(skipped=True))
+            return "Ответ"
+
+        self._patch("generate_answer", Mock(side_effect=skipped))
+        result = make_generate_node(self.settings)(
+            {
+                "query": "налоги",
+                "contexts": [ContextChunk(doc_id="doc-1", chunk_id="chunk-1")],
+                "total_steps": 3,
+                "used_tokens": 0,
+            }
+        )
+
+        self.assertEqual(result["total_steps"], 3)
+
+    def test_skipped_rewrite_does_not_consume_step(self) -> None:
+        def skipped(*_args, **kwargs):
+            kwargs["usage_sink"].append(TokenUsage(skipped=True))
+            return "новый запрос"
+
+        self._patch("rewrite_subquery", Mock(side_effect=skipped))
+        result = make_rewrite_node(self.settings)(
+            {
+                "query": "налоги",
+                "subqueries": [
+                    SubQuery(
+                        id=1,
+                        text="налоги",
+                        part_ids=[1],
+                        kind="fact",
+                        coverage="none",
+                    )
+                ],
+                "contexts": [],
+                "total_steps": 3,
+                "used_tokens": 0,
+            }
+        )
+
+        self.assertEqual(result["total_steps"], 3)
+
     def test_understand_clarification_survives_empty_retrieval(self) -> None:
         understand = make_understand()
         understand.standalone_query = "По договору с «Альфой» какие налоги?"
@@ -633,7 +717,8 @@ class GraphFlowTest(unittest.TestCase):
 
         self.assertIn("[Документ]", answer.answer)
         self.assertNotIn("doc_id", answer.answer)
-        self.assertNotIn("Источники:", answer.answer)
+        self.assertEqual(answer.answer.count("Источники:"), 1)
+        self.assertIn("- Документ", answer.answer)
 
     def test_rewrite_is_limited_per_round(self) -> None:
         subqueries = [
@@ -657,7 +742,7 @@ class GraphFlowTest(unittest.TestCase):
             "grade_retrieval",
             Mock(side_effect=[make_grade("none"), make_grade("full")]),
         )
-        rewrite = Mock(return_value="новый запрос")
+        rewrite = make_rewrite_mock("новый запрос")
         self._patch("rewrite_subquery", rewrite)
         self._patch(
             "generate_answer",
@@ -740,7 +825,7 @@ class GraphFlowTest(unittest.TestCase):
             coverage="none",
             attempts=1,
         )
-        rewrite = Mock(return_value="налоги сборы синоним")
+        rewrite = make_rewrite_mock("налоги сборы синоним")
         self._patch("rewrite_subquery", rewrite)
 
         result = make_rewrite_node(self.settings)(
