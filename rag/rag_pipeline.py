@@ -11,6 +11,7 @@ from script.embeddings import embeddings
 from rag.config import RAGConfig
 from rag.chunker import Chunker
 from rag.index.contracts import RetrievedChunk
+from rag.ingest.schema import Chunk
 
 
 class RAG:
@@ -50,6 +51,29 @@ class RAG:
             self.embedder
         )
         print("Индексы построены:", list(self.retrievers.keys()))
+
+    def build_from_database(self) -> None:
+        """Подготовить поиск по сохранённому корпусу PostgreSQL."""
+        from database.connection import SessionLocal
+        from database.repository import ChunkRepository
+        from rag.index.pgvector_dense import PgvectorRetriever
+
+        with SessionLocal() as session:
+            chunks = [
+                Chunk(doc_id=row.doc_id, chunk_id=str(row.id), text=row.text, metadata=row.metadata_)
+                for row in ChunkRepository(session).get_chunks(include_embeddings=False)
+            ]
+        if not chunks:
+            raise ValueError("Таблица chunks пуста: сначала загрузите чанки в PostgreSQL")
+
+        print(f"[rag] Источник: pgvector, чанков: {len(chunks)}", flush=True)
+        self.retrievers = build_retrievers(
+            chunks,
+            self.config,
+            self.embedder,
+            dense_retriever=PgvectorRetriever(self.embedder, SessionLocal),
+        )
+        print(f"[rag] Поиск готов: {', '.join(self.retrievers)}", flush=True)
 
     def search_chunks(self, query: str) -> list[RetrievedChunk]:
         with self._search_lock:

@@ -1,11 +1,15 @@
 import argparse
+from typing import TYPE_CHECKING
 
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
 
-from rag.config import RAGConfig
 from database.connection import SessionLocal
 from database.create_tables import ChunkModel
+
+if TYPE_CHECKING:
+    from rag.config import RAGConfig
 
 
 def load_csv(path: str) -> pd.DataFrame:
@@ -22,91 +26,62 @@ def load_csv(path: str) -> pd.DataFrame:
     df = df.reset_index(drop=True)
 
     return df
-def import_chunks(
-    csv_path: str,
-    config: RAGConfig,
-) -> None:
-    """Вычисление эмбеддингов и загрузка чанков в PostgreSQL."""
 
+def lock_import(session: Session) -> None:
+    """Сериализовать ручной и автоматический импорт до конца транзакции."""
+    session.execute(text("SELECT pg_advisory_xact_lock(7348201601)"))
+
+
+def import_required(session: Session) -> bool:
+    count = session.scalar(select(func.count()).select_from(ChunkModel))
+    if count:
+        print(f"[database] В БД уже есть {count} чанков, импорт пропущен", flush=True)
+    return count == 0
+
+
+def insert_chunks(session: Session, csv_path: str, config: "RAGConfig") -> int:
+    """Записать корпус в транзакции, в которой вызывающий держит блокировку."""
     df = load_csv(csv_path)
-
-    print(f"Найдено чанков: {len(df)}")
-
-    if df.empty:
-        print("Нет чанков для загрузки")
-        return
-
-    # Проверяем, что таблица пустая
-    with SessionLocal() as session:
-        count = session.scalar(
-            select(func.count()).select_from(ChunkModel)
-        )
-
-        if count:
-            raise RuntimeError(
-                f"В базе уже есть {count} чанков. "
-                "Повторная загрузка отменена."
-            )
-
-    embedder = config.embedder
+    print(f"[database] Чанков в CSV: {len(df)}", flush=True)
     batch_size = config.batch_size
 
-    # Весь импорт атомарен: при сбое следующий запуск повторит его целиком.
-    with SessionLocal.begin() as session:
-
-        for start in range(0, len(df), batch_size):
-
-            # 1. Получаем очередной батч
-            batch = df.iloc[start:start + batch_size]
-
-            # 2. Формируем список текстов
-            texts = [
-                str(row.chunk)
-                for row in batch.itertuples(index=False)
-            ]
-
-            # 3. Вычисляем эмбеддинги
-            embeddings = embedder.encode_passages(texts)
-
-            # 4. Проверяем размерность
-            if embeddings.ndim != 2 or embeddings.shape != (len(texts), 384):
-                raise ValueError(
-                    f"Неверная размерность эмбеддингов: {embeddings.shape}. "
-                    f"Ожидается ({len(texts)}, 384)"
-                )
-
-            # 5. Создаём объекты для БД
-            chunks = []
-
-            for row, embedding in zip(
-                batch.itertuples(index=False),
-                embeddings,
-                strict=True,
-            ):
-                chunks.append(
-                    ChunkModel(
-                        doc_id=str(row.title),
-                        text=str(row.chunk),
-                        metadata_={
-                            "info": str(row.metadata),
-                            "head_doc": str(row.head),
-                        },
-                        embedding=embedding.tolist(),
-                    )
-                )
-
-            # 6. Сохраняем батч
-            session.add_all(chunks)
-            session.flush()
-
-            print(
-                f"Подготовлено: "
-                f"{min(start + batch_size, len(df))}/{len(df)}"
+    for start in range(0, len(df), batch_size):
+        rows = list(df.iloc[start:start + batch_size].itertuples(index=False))
+        embeddings = config.embedder.encode_passages([str(row.chunk) for row in rows])
+        expected_shape = (len(rows), 384)
+        if embeddings.shape != expected_shape:
+            raise ValueError(
+                f"Неверная размерность эмбеддингов: {embeddings.shape}. "
+                f"Ожидается {expected_shape}"
             )
 
-    print("Загрузка завершена!")
+        session.add_all([
+            ChunkModel(
+                doc_id=str(row.title),
+                text=str(row.chunk),
+                metadata_={"info": str(row.metadata), "head_doc": str(row.head)},
+                embedding=embedding.tolist(),
+            )
+            for row, embedding in zip(rows, embeddings, strict=True)
+        ])
+        session.flush()
+        print(f"[database] Подготовлено векторов: {start + len(rows)}/{len(df)}", flush=True)
+
+    return len(df)
+
+
+def import_chunks(csv_path: str, config: "RAGConfig") -> None:
+    """Заполнить подготовленную пустую таблицу chunks."""
+    with SessionLocal.begin() as session:
+        lock_import(session)
+        if not import_required(session):
+            return
+        imported = insert_chunks(session, csv_path, config)
+    print(f"[database] Импорт завершён, сохранено чанков: {imported}", flush=True)
 
 if __name__ == "__main__":
+    from rag.config import RAGConfig
+
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
