@@ -47,11 +47,6 @@ from agents.service import AgentService  # noqa: E402
 from rag.config import RAGConfig  # noqa: E402
 from rag.rag_pipeline import RAG  # noqa: E402
 
-DOCS_PATH = _REPO_ROOT / "dataset" / "result_chunks.csv"
-# Модель эмбеддингов: сначала смонтированная с хоста, затем запасная из образа.
-MODEL_PATH = _REPO_ROOT / "models" / "multilingual-e5-small"
-BAKED_MODEL_PATH = Path("/opt/models/multilingual-e5-small")
-
 MAX_TURNS = 8              # реплик в запросе к агенту
 MAX_CHARS = 6000           # суммарная длина истории
 IDLE_TTL = 30 * 60         # секунд без активности до удаления
@@ -106,24 +101,13 @@ def warm_up() -> None:
         if AGENT is not None:
             return
 
-<<<<<<< HEAD
         client = httpx.Client(timeout=120)
         rag = RAG(
             RAGConfig(
-                embedding_type="remote",
                 client=client,
                 use_reranker=True,
-=======
-        model_path = _resolve_model_path()
-        rag = RAG(
-            RAGConfig(
-                embedding_type="local",
-                embedding_model=str(model_path),
-                use_reranker=False,
->>>>>>> 1aff6620d9f1b0710898d00b6e9bff278ccbd762
             )
         )
-        print(f"[rag] Подготовка поиска: хранилище=pgvector, модель={model_path}", flush=True)
         rag.build_from_database()
         AGENT = AgentService(rag)
         _WARMUP_ERROR = None

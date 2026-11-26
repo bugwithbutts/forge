@@ -285,8 +285,8 @@ def test_warm_up_uses_remote_embeddings_and_reranker(
             self.config = config
             captured["config"] = config
 
-        def build(self, documents: object) -> None:
-            captured["built"] = documents
+        def build_from_database(self) -> None:
+            captured["built_from_database"] = True
 
     class FakeAgentService:
         def __init__(self, rag: FakeRAG) -> None:
@@ -294,8 +294,6 @@ def test_warm_up_uses_remote_embeddings_and_reranker(
 
     monkeypatch.setattr(main, "RAG", FakeRAG)
     monkeypatch.setattr(main, "AgentService", FakeAgentService)
-    monkeypatch.setattr(main, "DOCS_PATH", Path("fake.csv"))
-    monkeypatch.setattr(main.pd, "read_csv", lambda _: "dataframe")
     monkeypatch.setattr(main, "AGENT", None)
     monkeypatch.setattr(main, "_WARMUP_ERROR", "old error")
 
@@ -303,12 +301,11 @@ def test_warm_up_uses_remote_embeddings_and_reranker(
 
     config = captured["config"]
     assert isinstance(config, RAGConfig)
-    assert config.embedding_type == "remote"
     assert config.use_reranker is True
     assert isinstance(config.client, main.httpx.Client)
     assert isinstance(config.embedder, ExternalEmbeddings)
     assert isinstance(config.reranker, ExternalReranker)
-    assert captured["built"] == "dataframe"
+    assert captured["built_from_database"] is True
     assert isinstance(main.AGENT, FakeAgentService)
     assert main.AGENT.rag.config is captured["config"]
     assert main._WARMUP_ERROR is None

@@ -4,6 +4,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from pgvector.sqlalchemy import VECTOR
 from database.connection import engine
 
+EMBEDDING_DIM = 4096  # Qwen/Qwen3-Embedding-8B по умолчанию
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -36,7 +39,7 @@ class ChunkModel(Base):
     )
 
     embedding: Mapped[list[float]] = mapped_column(
-        VECTOR(384),
+        VECTOR(EMBEDDING_DIM),
         nullable=False,
     )
 
