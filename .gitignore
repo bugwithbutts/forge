@@ -56,3 +56,7 @@ opencode.json
 
 # Отказы агента для ручного разбора
 to_resolve/
+
+script/txt-files
+script/csv-files
+
