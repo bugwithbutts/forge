@@ -28,26 +28,26 @@ services:
     ports:
       - "8080:80"
     depends_on:
-      - 
+      - backend
       
-postgres:
-    image: pgvector/pgvector:pg17
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: legal_assistant
-      POSTGRES_USER: rag
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+  postgres:
+      image: pgvector/pgvector:pg17
+      restart: unless-stopped
+      environment:
+        POSTGRES_DB: legal_assistant
+        POSTGRES_USER: rag
+        POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
 
-    ports:
-      - "127.0.0.1:5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rag -d legal_assistant"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+      ports:
+        - "127.0.0.1:5432:5432"
+      volumes:
+        - postgres_data:/var/lib/postgresql/data
+      
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -U rag -d legal_assistant"]
+        interval: 5s
+        timeout: 5s
+        retries: 5
 
 volumes:
   postgres_data:
