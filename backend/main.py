@@ -36,7 +36,6 @@ load_dotenv(_REPO_ROOT / ".env", override=False)
 # Логи не нужны: глушим всё, включая uvicorn и print-логи библиотек.
 logging.disable(logging.CRITICAL)
 
-import pandas as pd  # noqa: E402
 from fastapi import FastAPI, HTTPException, Response  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
@@ -46,7 +45,6 @@ from agents.service import AgentService  # noqa: E402
 from rag.config import RAGConfig  # noqa: E402
 from rag.rag_pipeline import RAG  # noqa: E402
 
-DOCS_PATH = _REPO_ROOT / "dataset" / "result_chunks.csv"
 # Модель эмбеддингов: сначала смонтированная с хоста, затем запасная из образа.
 MODEL_PATH = _REPO_ROOT / "models" / "multilingual-e5-small"
 BAKED_MODEL_PATH = Path("/opt/models/multilingual-e5-small")
@@ -109,7 +107,7 @@ def _resolve_model_path() -> Path:
 
 
 def warm_up() -> None:
-    """Прочитать корпус, собрать локальный индекс и создать агента."""
+    """Подготовить поиск по сохранённым чанкам PostgreSQL и создать агента."""
     global AGENT, _WARMUP_ERROR
     if AGENT is not None:
         return
@@ -118,14 +116,16 @@ def warm_up() -> None:
         if AGENT is not None:
             return
 
+        model_path = _resolve_model_path()
         rag = RAG(
             RAGConfig(
                 embedding_type="local",
-                embedding_model=str(_resolve_model_path()),
+                embedding_model=str(model_path),
                 use_reranker=False,
             )
         )
-        rag.build(pd.read_csv(DOCS_PATH))
+        print(f"[rag] Подготовка поиска: хранилище=pgvector, модель={model_path}", flush=True)
+        rag.build_from_database()
         AGENT = AgentService(rag)
         _WARMUP_ERROR = None
 
@@ -143,6 +143,7 @@ async def prepare() -> None:
         await asyncio.to_thread(warm_up)
     except Exception as exc:  # noqa: BLE001 — показываем причину в /api/health
         _WARMUP_ERROR = f"{type(exc).__name__}: {exc}"
+        print(f"[rag] Ошибка подготовки поиска: {_WARMUP_ERROR}", file=sys.stderr, flush=True)
     finally:
         _READY.set()
 
