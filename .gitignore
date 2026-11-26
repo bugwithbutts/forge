@@ -53,3 +53,5 @@ rag/for_script
 .coverage
 
 opencode.json
+script/txt-files
+script/csv-files
