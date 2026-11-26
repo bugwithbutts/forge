@@ -53,3 +53,6 @@ rag/for_script
 .coverage
 
 opencode.json
+
+# Отказы агента для ручного разбора
+to_resolve/

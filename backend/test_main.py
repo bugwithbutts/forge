@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -27,6 +28,12 @@ class FailingAgent(FakeAgent):
     async def aanswer(self, question: str) -> AgentResult:
         self.calls.append(question)
         raise RuntimeError("LLM недоступна")
+
+
+class RefusingAgent(FakeAgent):
+    async def aanswer(self, question: str) -> AgentResult:
+        self.calls.append(question)
+        return AgentResult(answer="Не нашёл ответа", status="refused")
 
 
 @pytest.fixture()
@@ -87,6 +94,27 @@ def test_chat_streams_events(client: TestClient) -> None:
     assert '"type": "done"' in body
     assert '"answer": "тестовый ответ"' in body
     assert "[DONE]" in body
+
+
+def test_refused_answer_saved_for_resolution(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(main, "_UNRESOLVED_DIR", tmp_path)
+    main.AGENT = RefusingAgent()
+
+    for i in range(6):
+        post_chat(client, f"Вопрос {i}", "tab-aaaa-1111")
+
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 6
+    payloads = [json.loads(path.read_text(encoding="utf-8")) for path in files]
+    assert all(item["answer"] == "Не нашёл ответа" for item in payloads)
+    assert all(len(item["dialog"]) <= 10 for item in payloads)
+    assert any(len(item["dialog"]) == 10 for item in payloads)
+    assert all(
+        item["dialog"][-1] == {"role": "assistant", "content": "Не нашёл ответа"}
+        for item in payloads
+    )
 
 
 def test_chat_reports_warmup_error(client: TestClient) -> None:
@@ -242,40 +270,47 @@ def test_reload_cancels_pending_deletion(client: TestClient) -> None:
     assert main._HISTORY["tab-aaaa-1111"].closing_at is None
 
 
-def _make_model_dir(path: Path) -> Path:
-    path.mkdir()
-    (path / "config.json").write_text("{}", encoding="utf-8")
-    return path
-
-
-def test_model_path_prefers_mounted_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_warm_up_uses_remote_embeddings_and_reranker(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mounted = _make_model_dir(tmp_path / "mounted")
-    baked = _make_model_dir(tmp_path / "baked")
-    monkeypatch.setattr(main, "MODEL_PATH", mounted)
-    monkeypatch.setattr(main, "BAKED_MODEL_PATH", baked)
+    """Бэкенд не грузит локальную модель, а вызывает embedding/rerank API."""
+    from rag.config import RAGConfig
+    from rag.embeddings.embedders import ExternalEmbeddings
+    from rag.rerankers.reranker import ExternalReranker
 
-    assert main._resolve_model_path() == mounted
+    captured: dict[str, object] = {}
 
+    class FakeRAG:
+        def __init__(self, config: RAGConfig) -> None:
+            self.config = config
+            captured["config"] = config
 
-def test_model_path_falls_back_to_baked_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mounted = tmp_path / "mounted"  # пустой ./models на чистом клоне
-    baked = _make_model_dir(tmp_path / "baked")
-    monkeypatch.setattr(main, "MODEL_PATH", mounted)
-    monkeypatch.setattr(main, "BAKED_MODEL_PATH", baked)
+        def build(self, documents: object) -> None:
+            captured["built"] = documents
 
-    assert main._resolve_model_path() == baked
+    class FakeAgentService:
+        def __init__(self, rag: FakeRAG) -> None:
+            self.rag = rag
 
+    monkeypatch.setattr(main, "RAG", FakeRAG)
+    monkeypatch.setattr(main, "AgentService", FakeAgentService)
+    monkeypatch.setattr(main, "DOCS_PATH", Path("fake.csv"))
+    monkeypatch.setattr(main.pd, "read_csv", lambda _: "dataframe")
+    monkeypatch.setattr(main, "AGENT", None)
+    monkeypatch.setattr(main, "_WARMUP_ERROR", "old error")
 
-def test_model_path_returns_expected_path_when_both_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mounted = tmp_path / "mounted"
-    baked = tmp_path / "baked"
-    monkeypatch.setattr(main, "MODEL_PATH", mounted)
-    monkeypatch.setattr(main, "BAKED_MODEL_PATH", baked)
+    main.warm_up()
 
-    assert main._resolve_model_path() == mounted
+    config = captured["config"]
+    assert isinstance(config, RAGConfig)
+    assert config.embedding_type == "remote"
+    assert config.use_reranker is True
+    assert isinstance(config.client, main.httpx.Client)
+    assert isinstance(config.embedder, ExternalEmbeddings)
+    assert isinstance(config.reranker, ExternalReranker)
+    assert captured["built"] == "dataframe"
+    assert isinstance(main.AGENT, FakeAgentService)
+    assert main.AGENT.rag.config is captured["config"]
+    assert main._WARMUP_ERROR is None
+
+    config.client.close()

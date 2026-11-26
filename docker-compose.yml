@@ -13,9 +13,11 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
       GEN_MODEL: ${GEN_MODEL:-}
+      EMB_MODEL: ${EMB_MODEL:-}
+      RERANKER_MODEL: ${RERANKER_MODEL:-}
     volumes:
-      # Локальные эмбеддинги читаются с хоста, а не копируются в образ.
-      - ./models:/app/models:ro
+      # Отказы агента сохраняются на хосте для разбора.
+      - ./to_resolve:/app/to_resolve
     ports:
       - "8000:8000"
 
