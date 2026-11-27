@@ -47,6 +47,39 @@ body {
   padding: 0 16px;
 }
 
+.turnstile-gate {
+  display: grid;
+  min-height: 100%;
+  place-items: center;
+  padding: 16px;
+}
+
+.turnstile-panel {
+  width: min(100%, 390px);
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.turnstile-panel h1 {
+  margin: 0 0 16px;
+  font-size: 22px;
+}
+
+.turnstile-panel p {
+  color: var(--text-muted);
+}
+
+.turnstile-panel button {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
 /* ---------- Header ---------- */
 .header {
   display: flex;
