@@ -17,7 +17,6 @@ __all__ = [
     "ClarificationRequest",
     "ContextChunk",
     "DialogTurn",
-    "QuestionPart",
     "RetrievalGradeResult",
     "SubQuery",
     "SubqueryGrade",
@@ -37,20 +36,11 @@ class DialogTurn(BaseModel):
     text: str = ""
 
 
-class QuestionPart(BaseModel):
-    """Смысловая часть вопроса пользователя."""
-
-    id: int = 1
-    text: str = ""
-    kind: str = "fact"
-
-
 class SubQuery(BaseModel):
     """Поисковый подзапрос, порождённый декомпозицией вопроса."""
 
     id: int = 1
     text: str = ""
-    part_ids: list[int] = Field(default_factory=list)
     kind: str = "fact"
     required: bool = True
     coverage: Coverage | None = None
@@ -90,9 +80,6 @@ class UnderstandResult(BaseModel):
 
     standalone_query: str = ""
     in_scope: bool = True
-    scope_reason: str = ""
-    is_complex: bool = False
-    question_parts: list[QuestionPart] = Field(default_factory=list)
     subqueries: list[SubQuery] = Field(default_factory=list)
     clarification: ClarificationRequest = Field(default_factory=ClarificationRequest)
 
@@ -107,7 +94,6 @@ class SubqueryGrade(BaseModel):
     missing_required_aspects: list[str] = Field(default_factory=list)
     missing_optional_details: list[str] = Field(default_factory=list)
     unsupported_user_assumptions: list[str] = Field(default_factory=list)
-    reason: str = ""
 
 
 class RetrievalGradeResult(BaseModel):
@@ -116,10 +102,7 @@ class RetrievalGradeResult(BaseModel):
     subqueries: list[SubqueryGrade] = Field(default_factory=list)
     overall: Coverage = "none"
     evidence_type: EvidenceType = "none"
-    missing_aspects: list[str] = Field(default_factory=list)
     missing_required_aspects: list[str] = Field(default_factory=list)
-    missing_optional_details: list[str] = Field(default_factory=list)
-    unsupported_user_assumptions: list[str] = Field(default_factory=list)
 
 
 class VerificationResult(BaseModel):
@@ -142,7 +125,6 @@ class AgentState(TypedDict, total=False):
 
     query: str
     history: list[DialogTurn]
-    last_user_question: str
     standalone_query: str
     in_scope: bool
     clarification: ClarificationRequest | None

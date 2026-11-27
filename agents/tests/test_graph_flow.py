@@ -10,6 +10,7 @@ from agents.nodes import (
     make_finalize_node,
     make_generate_node,
     make_grade_node,
+    make_parse_dialog_node,
     make_retrieve_node,
     make_rewrite_node,
     make_understand_node,
@@ -75,12 +76,10 @@ class TwoContractRAG(FakeRAG):
 
 
 def make_understand(in_scope: bool = True) -> UnderstandResult:
-    subquery = SubQuery(id=1, text="налоги", part_ids=[1], kind="fact")
+    subquery = SubQuery(id=1, text="налоги", kind="fact")
     return UnderstandResult(
         standalone_query="налоги",
         in_scope=in_scope,
-        scope_reason="тест",
-        is_complex=False,
         subqueries=[subquery],
     )
 
@@ -95,7 +94,6 @@ def make_grade(coverage: str) -> RetrievalGradeResult:
             )
         ],
         overall=coverage,
-        missing_aspects=[] if coverage == "full" else ["нет данных"],
     )
 
 
@@ -151,7 +149,7 @@ class RetrieveNodeTest(unittest.TestCase):
         self.assertEqual(rag.calls, [])
         self.assertEqual(result["subqueries"][0].attempts, 1)
         self.assertEqual(result["subqueries"][0].tried_queries, ["налоги"])
-        self.assertEqual(result["retrieval_attempts"], 2)
+        self.assertEqual(result["retrieval_attempts"], 1)
         self.assertEqual(result["contexts"], [])
 
     def test_retries_query_after_rag_exception(self) -> None:
@@ -185,6 +183,7 @@ class RetrieveNodeTest(unittest.TestCase):
             first = node(state)
         self.assertEqual(first["subqueries"][0].tried_queries, [])
         self.assertEqual(first["subqueries"][0].attempts, 0)
+        self.assertEqual(first["retrieval_attempts"], 1)
 
         second_state = {**state, **first}
         second = node(second_state)
@@ -220,6 +219,29 @@ class RetrieveNodeTest(unittest.TestCase):
             [chunk.chunk_id for chunk in result["contexts"]],
             ["old-1"],
         )
+
+    def test_new_chunks_come_before_old_on_retry(self) -> None:
+        rag = TwoContractRAG()
+        old_chunk = ContextChunk(
+            doc_id="doc-1",
+            chunk_id="old-1",
+            text="Старый текст.",
+            subquery_ids=[1],
+        )
+        state = {
+            "subqueries": [SubQuery(id=1, text="налоги")],
+            "contexts": [old_chunk],
+            "retrieval_attempts": 1,
+        }
+
+        result = make_retrieve_node(rag)(state)
+
+        self.assertEqual(rag.calls, ["налоги"])
+        self.assertEqual(
+            [chunk.chunk_id for chunk in result["contexts"]],
+            ["alfa-1", "trading-1", "old-1"],
+        )
+        self.assertEqual(result["retrieval_attempts"], 2)
 
 
 class GenerateNodeTest(unittest.TestCase):
@@ -441,6 +463,14 @@ class FinalizeNodeTest(unittest.TestCase):
         self.assertEqual(result["status"], "refused")
         self.assertNotIn("Подделка", result["answer"])
 
+    def test_source_marker_with_space_is_not_returned(self) -> None:
+        result = self._run(
+            answer_draft="Ответ [doc_id: doc-1] [source : Подделка].",
+        )
+
+        self.assertEqual(result["status"], "refused")
+        self.assertNotIn("Подделка", result["answer"])
+
 
 class GraphFlowTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -455,6 +485,24 @@ class GraphFlowTest(unittest.TestCase):
         patcher = patch(f"agents.nodes.{name}", new=value)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_parse_dialog_node_keeps_single_question_field(self) -> None:
+        result = make_parse_dialog_node()(
+            {
+                "query": (
+                    "Пользователь: первый вопрос\n"
+                    "Ассистент: первый ответ\n"
+                    "Пользователь: последний вопрос"
+                )
+            }
+        )
+
+        self.assertNotIn("last_user_question", result)
+        self.assertEqual(result["query"], "последний вопрос")
+        self.assertEqual(
+            [turn.text for turn in result["history"]],
+            ["первый вопрос", "первый ответ"],
+        )
 
     def test_out_of_scope_does_not_retrieve(self) -> None:
         self._patch("understand_query", Mock(return_value=make_understand(False)))
@@ -495,7 +543,6 @@ class GraphFlowTest(unittest.TestCase):
             SubQuery(
                 id=1,
                 text=understand.standalone_query,
-                part_ids=[1],
                 kind="fact",
             )
         ]
@@ -556,7 +603,6 @@ class GraphFlowTest(unittest.TestCase):
             SubQuery(
                 id=1,
                 text=understand.standalone_query,
-                part_ids=[1],
                 kind="fact",
             )
         ]
@@ -587,6 +633,9 @@ class GraphFlowTest(unittest.TestCase):
         result = node({"query": "налоги", "total_steps": 3, "used_tokens": 0})
 
         self.assertEqual(result["total_steps"], 3)
+        self.assertNotIn("contexts", result)
+        self.assertNotIn("retrieval_attempts", result)
+        self.assertNotIn("answer_attempts", result)
 
     def test_skipped_grade_does_not_consume_step(self) -> None:
         def skipped(_question, _subqueries, _contexts, *, usage_sink, **_kwargs):
@@ -598,7 +647,7 @@ class GraphFlowTest(unittest.TestCase):
             {
                 "query": "налоги",
                 "subqueries": [
-                    SubQuery(id=1, text="налоги", part_ids=[1], kind="fact")
+                    SubQuery(id=1, text="налоги", kind="fact")
                 ],
                 "contexts": [
                     ContextChunk(doc_id="doc-1", chunk_id="chunk-1", subquery_ids=[1])
@@ -640,7 +689,6 @@ class GraphFlowTest(unittest.TestCase):
                     SubQuery(
                         id=1,
                         text="налоги",
-                        part_ids=[1],
                         kind="fact",
                         coverage="none",
                     )
@@ -660,7 +708,6 @@ class GraphFlowTest(unittest.TestCase):
             SubQuery(
                 id=1,
                 text=understand.standalone_query,
-                part_ids=[1],
                 kind="fact",
             )
         ]
@@ -725,7 +772,6 @@ class GraphFlowTest(unittest.TestCase):
             SubQuery(
                 id=index,
                 text=f"подзапрос {index}",
-                part_ids=[1],
                 kind="fact",
             )
             for index in range(1, 5)
@@ -733,8 +779,6 @@ class GraphFlowTest(unittest.TestCase):
         understand = UnderstandResult(
             standalone_query="сложный вопрос",
             in_scope=True,
-            scope_reason="тест",
-            is_complex=True,
             subqueries=subqueries,
         )
         self._patch("understand_query", Mock(return_value=understand))
@@ -823,6 +867,10 @@ class GraphFlowTest(unittest.TestCase):
             id=1,
             text="налоги и сборы",
             coverage="none",
+            evidence_type="contradiction",
+            missing_required_aspects=["старое"],
+            missing_optional_details=["детали"],
+            unsupported_user_assumptions=["сумма"],
             attempts=1,
         )
         rewrite = make_rewrite_mock("налоги сборы синоним")
@@ -839,8 +887,15 @@ class GraphFlowTest(unittest.TestCase):
         updated = result["subqueries"][0]
 
         self.assertEqual(updated.text, "налоги сборы синоним")
+        self.assertIsNone(updated.coverage)
+        self.assertIsNone(updated.evidence_type)
+        self.assertEqual(updated.missing_aspects, [])
+        self.assertEqual(updated.missing_required_aspects, [])
+        self.assertEqual(updated.missing_optional_details, [])
+        self.assertEqual(updated.unsupported_user_assumptions, [])
         self.assertEqual(updated.tried_queries, ["налоги и сборы"])
         self.assertEqual(updated.attempts, 1)
+        self.assertEqual(result["missing_required_aspects"], [])
         self.assertEqual(result["total_steps"], 1)
         self.assertNotIn("tried_queries", result)
         self.assertEqual(rewrite.call_args.args[3], [])

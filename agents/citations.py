@@ -135,7 +135,6 @@ def humanize_citations(
             return match.group(0)
         labels: list[str] = []
         for ref in refs:
-            assert ref is not None
             if ref.label not in labels:
                 labels.append(ref.label)
             collect(ref)

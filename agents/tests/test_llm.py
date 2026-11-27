@@ -41,7 +41,7 @@ def make_context(subquery_id: int = 1) -> ContextChunk:
 
 
 def make_subquery(text: str = "налоги", subquery_id: int = 1) -> SubQuery:
-    return SubQuery(id=subquery_id, text=text, part_ids=[1], kind="fact")
+    return SubQuery(id=subquery_id, text=text, kind="fact")
 
 
 class UnderstandQueryTest(unittest.TestCase):
@@ -62,12 +62,10 @@ class UnderstandQueryTest(unittest.TestCase):
             )
 
         self.assertEqual(result.standalone_query, "Какие налоги платит ИП по договору № 1?")
-        self.assertTrue(result.is_complex)
         self.assertEqual(len(result.subqueries), 2)
 
     def test_accepts_prompt_shaped_json(self) -> None:
         self.assertIn('"standalone_query"', UNDERSTAND_SYSTEM_PROMPT)
-        self.assertIn('"is_complex"', UNDERSTAND_SYSTEM_PROMPT)
         self.assertNotIn('"premise_check"', UNDERSTAND_SYSTEM_PROMPT)
         self.assertIn("ШАГ 4. Разбей вопрос на подзапросы.", UNDERSTAND_SYSTEM_PROMPT)
         self.assertIn("ШАГ 1. Сформируй standalone_query.", UNDERSTAND_SYSTEM_PROMPT)
@@ -135,17 +133,16 @@ class UnderstandQueryTest(unittest.TestCase):
         self.assertEqual(result.standalone_query, "налоги")
         self.assertTrue(any("пустой ответ" in line for line in captured.output))
 
-    def test_simple_question_keeps_one_subquery(self) -> None:
+    def test_keeps_all_subqueries_without_complexity_flag(self) -> None:
         raw = (
-            '{"standalone_query":"налоги","in_scope":true,'
-            '"is_complex":false,"subqueries":['
-            '{"id":1,"text":"налоги","part_ids":[1]},'
-            '{"id":2,"text":"штрафы","part_ids":[1]}]}'
+            '{"standalone_query":"налоги","in_scope":true,"subqueries":['
+            '{"id":1,"text":"налоги"},'
+            '{"id":2,"text":"штрафы"}]}'
         )
         with patch("agents.llm._chat_completion", new=Mock(return_value=raw)):
             result = understand_query([], "налоги", settings=make_settings())
 
-        self.assertEqual(len(result.subqueries), 1)
+        self.assertEqual(len(result.subqueries), 2)
 
     def test_parses_clarification_request(self) -> None:
         raw = (
@@ -227,6 +224,21 @@ class GradeRetrievalTest(unittest.TestCase):
 
         self.assertEqual(result.overall, "none")
         completion.assert_not_called()
+
+    def test_accepts_explicit_nulls_in_top_level_fields(self) -> None:
+        raw = (
+            '{"subqueries":[{"subquery_id":1,"coverage":"full"}],'
+            '"overall":null,"evidence_type":null}'
+        )
+        with patch("agents.llm._chat_completion", new=Mock(return_value=raw)):
+            result = grade_retrieval(
+                "налоги",
+                [make_subquery()],
+                [make_context()],
+                settings=make_settings(),
+            )
+
+        self.assertEqual(result.overall, "full")
 
     def test_preserves_contradiction_and_required_missing_fields(self) -> None:
         raw = (

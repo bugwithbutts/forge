@@ -170,6 +170,24 @@ class MergeContextsTest(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0].subquery_ids, [1, 2])
 
+    def test_keeps_same_chunk_id_from_different_docs(self) -> None:
+        first = ContextChunk(
+            doc_id="doc-1",
+            chunk_id="chunk-1",
+            text="Текст 1",
+            subquery_ids=[1],
+        )
+        second = ContextChunk(
+            doc_id="doc-2",
+            chunk_id="chunk-1",
+            text="Текст 2",
+            subquery_ids=[1],
+        )
+
+        merged = merge_contexts([first, second])
+
+        self.assertEqual([chunk.text for chunk in merged], ["Текст 1", "Текст 2"])
+
     def test_preserves_all_chunks(self) -> None:
         chunks = [
             ContextChunk(doc_id=f"doc-{index}", chunk_id=f"chunk-{index}", text="Т")

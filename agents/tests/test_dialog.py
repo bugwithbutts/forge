@@ -45,6 +45,30 @@ class ParseDialogTest(unittest.TestCase):
         self.assertEqual(history, [])
         self.assertEqual(last_question, "Ассистент: здравствуйте")
 
+    def test_empty_last_user_turn_keeps_history_and_empties_question(self) -> None:
+        raw = (
+            "Пользователь: первый вопрос\n"
+            "Ассистент: первый ответ\n"
+            "Пользователь:"
+        )
+
+        history, last_question = parse_dialog(raw)
+
+        self.assertEqual(last_question, "")
+        self.assertEqual(
+            history,
+            [
+                DialogTurn(role="user", text="первый вопрос"),
+                DialogTurn(role="assistant", text="первый ответ"),
+            ],
+        )
+
+    def test_role_marker_accepts_spaces_around_colon(self) -> None:
+        history, last_question = parse_dialog("  user  :   вопрос  ")
+
+        self.assertEqual(history, [])
+        self.assertEqual(last_question, "вопрос")
+
 
 class FormatHistoryTest(unittest.TestCase):
     def test_formats_and_limits_history(self) -> None:

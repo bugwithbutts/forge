@@ -40,7 +40,6 @@ from agents.state import (
     ClarificationRequest,
     ContextChunk,
     DialogTurn,
-    QuestionPart,
     RetrievalGradeResult,
     SubQuery,
     SubqueryGrade,
@@ -205,6 +204,8 @@ def _chat_completion(
             type(exc).__name__,
             exc,
         )
+        if usage_sink is not None:
+            usage_sink.append(TokenUsage(skipped=True))
         return ""
 
     started_at = time.monotonic()
@@ -292,17 +293,6 @@ def _normalize_clarification_data(data: dict[str, Any]) -> None:
     raw = data.get("clarification")
     clarification = dict(raw) if isinstance(raw, dict) else {}
 
-    flat_fields = {
-        "needs_clarification": "needed",
-        "clarification_question": "question",
-        "clarification_missing_slots": "missing_slots",
-        "clarification_options": "options",
-        "clarification_reason": "reason",
-    }
-    for source_key, target_key in flat_fields.items():
-        if target_key not in clarification and source_key in data:
-            clarification[target_key] = data[source_key]
-
     if not clarification:
         return
 
@@ -382,7 +372,6 @@ def _clean_rewrite(value: str) -> str:
 
 def no_data_answer(question: str) -> str:
     """Честный отказ, когда в базе знаний нет подтверждённых сведений."""
-    del question
     return (
         "В предоставленной базе знаний нет документов, подтверждающих ответ "
         "на ваш вопрос. Я не могу отвечать по памяти. "
@@ -404,18 +393,7 @@ def _fallback_understand(last_question: str) -> UnderstandResult:
     return UnderstandResult(
         standalone_query=question,
         in_scope=True,
-        scope_reason="LLM недоступна, вопрос принят как есть.",
-        is_complex=False,
-        question_parts=[QuestionPart(id=1, text=question, kind="fact")],
-        subqueries=[
-            SubQuery(
-                id=1,
-                text=question,
-                part_ids=[1],
-                kind="fact",
-                required=True,
-            )
-        ],
+        subqueries=[SubQuery(id=1, text=question, kind="fact", required=True)],
     )
 
 
@@ -425,17 +403,6 @@ def _normalize_understand(
     max_subqueries: int,
 ) -> UnderstandResult:
     standalone = (result.standalone_query or last_question or "").strip()
-
-    parts: list[QuestionPart] = []
-    for index, part in enumerate(result.question_parts, start=1):
-        text = (part.text or "").strip()
-        if not text:
-            continue
-        parts.append(QuestionPart(id=index, text=text, kind=part.kind or "fact"))
-    if not parts:
-        parts = [QuestionPart(id=1, text=standalone, kind="fact")]
-
-    part_ids = {part.id for part in parts}
     subqueries: list[SubQuery] = []
     for raw_subquery in result.subqueries:
         text = (raw_subquery.text or "").strip()
@@ -443,14 +410,10 @@ def _normalize_understand(
             continue
         if any(queries_similar(text, existing.text) for existing in subqueries):
             continue
-        selected_parts = [
-            part_id for part_id in raw_subquery.part_ids if part_id in part_ids
-        ]
         subqueries.append(
             SubQuery(
                 id=len(subqueries) + 1,
                 text=text,
-                part_ids=selected_parts or [1],
                 kind=raw_subquery.kind or "fact",
                 required=raw_subquery.required,
             )
@@ -459,19 +422,11 @@ def _normalize_understand(
             break
 
     if not subqueries:
-        subqueries = [
-            SubQuery(id=1, text=standalone, part_ids=[1], kind="fact", required=True)
-        ]
-
-    if not result.is_complex and len(subqueries) > 1:
-        subqueries = subqueries[:1]
+        subqueries = [SubQuery(id=1, text=standalone, kind="fact", required=True)]
 
     return UnderstandResult(
         standalone_query=standalone,
         in_scope=result.in_scope,
-        scope_reason=result.scope_reason,
-        is_complex=result.is_complex,
-        question_parts=parts,
         subqueries=subqueries,
         clarification=_normalize_clarification(result.clarification),
     )
@@ -512,17 +467,11 @@ def understand_query(
     if data:
         if "query" in data and "standalone_query" not in data:
             data["standalone_query"] = data.pop("query")
-        if "parts" in data and "question_parts" not in data:
-            data["question_parts"] = data.pop("parts")
         _normalize_clarification_data(data)
         if "subqueries" in data:
             for item in _as_list(data["subqueries"]):
-                if not isinstance(item, dict):
-                    continue
-                if "query" in item and "text" not in item:
+                if isinstance(item, dict) and "query" in item and "text" not in item:
                     item["text"] = item.pop("query")
-                if "part_ids" in item:
-                    item["part_ids"] = _as_list(item["part_ids"])
         try:
             parsed = UnderstandResult.model_validate(data)
         except Exception as exc:
@@ -555,7 +504,6 @@ def fallback_grade(
                 missing_required_aspects=(
                     [] if has_chunks else ["Нет релевантных фрагментов."]
                 ),
-                reason="Эвристика по наличию фрагментов.",
             )
         )
 
@@ -598,20 +546,6 @@ def _normalize_grade(
 
         coverage = grade.coverage
         evidence_type = grade.evidence_type
-        if coverage not in {"full", "partial", "none"}:
-            if coverage == "direct":
-                coverage = "full"
-                evidence_type = "direct"
-            elif coverage == "contradiction":
-                coverage = "partial"
-                evidence_type = "contradiction"
-            elif coverage == "related":
-                coverage = "partial"
-                evidence_type = "related"
-        if coverage not in {"full", "partial", "none"}:
-            coverage = "none"
-        if evidence_type not in {"direct", "contradiction", "related", "none"}:
-            evidence_type = "none"
         if evidence_type == "none" and coverage in {"full", "partial"}:
             evidence_type = "direct" if coverage == "full" else "related"
         required = _as_text_list(
@@ -630,7 +564,6 @@ def _normalize_grade(
                 unsupported_user_assumptions=_as_text_list(
                     grade.unsupported_user_assumptions
                 ),
-                reason=grade.reason,
             )
         )
 
@@ -644,16 +577,6 @@ def _normalize_grade(
         aspect
         for grade in normalized
         for aspect in grade.missing_required_aspects
-    ]
-    optional = [
-        aspect
-        for grade in normalized
-        for aspect in grade.missing_optional_details
-    ]
-    assumptions = [
-        assumption
-        for grade in normalized
-        for assumption in grade.unsupported_user_assumptions
     ]
     evidence_types = {grade.evidence_type for grade in normalized}
     overall_evidence = (
@@ -670,8 +593,6 @@ def _normalize_grade(
         overall=overall,
         evidence_type=overall_evidence,
         missing_required_aspects=list(dict.fromkeys(missing)),
-        missing_optional_details=list(dict.fromkeys(optional)),
-        unsupported_user_assumptions=list(dict.fromkeys(assumptions)),
     )
 
 
@@ -687,7 +608,7 @@ def grade_retrieval(
     """Оценить, насколько найденный контекст покрывает подзапросы."""
     if not subqueries:
         subqueries = [
-            SubQuery(id=1, text=question, part_ids=[1], kind="fact", required=True)
+            SubQuery(id=1, text=question, kind="fact", required=True)
         ]
     if not contexts:
         return fallback_grade(subqueries, contexts)
@@ -752,15 +673,10 @@ def grade_retrieval(
                     "none",
                 }:
                     item["evidence_type"] = "none"
-        if "missing_aspects" in data:
-            data["missing_aspects"] = _as_text_list(data["missing_aspects"])
-        for field in (
-            "missing_required_aspects",
-            "missing_optional_details",
-            "unsupported_user_assumptions",
-        ):
-            if field in data:
-                data[field] = _as_text_list(data[field])
+        if "missing_required_aspects" in data:
+            data["missing_required_aspects"] = _as_text_list(
+                data["missing_required_aspects"]
+            )
         overall = data.get("overall")
         if isinstance(overall, str):
             overall = overall.strip().lower()
@@ -779,6 +695,9 @@ def grade_retrieval(
             "none",
         }:
             data["evidence_type"] = "none"
+        for field in ("overall", "evidence_type"):
+            if data.get(field) is None:
+                data.pop(field)
         try:
             parsed = RetrievalGradeResult.model_validate(data)
         except Exception as exc:
@@ -789,7 +708,10 @@ def grade_retrieval(
 
     if parsed is None:
         if raw:
-            logger.warning("LLM вернула оценку retrieval не в JSON-формате. Используется эвристика.")
+            logger.warning(
+                "LLM вернула оценку retrieval не в JSON-формате или не по схеме. "
+                "Используется эвристика."
+            )
         return fallback_grade(subqueries, contexts)
 
     return _normalize_grade(parsed, subqueries, contexts)
@@ -865,7 +787,6 @@ def generate_answer(
             )
         ),
     ]
-    usage_start = len(usage_sink) if usage_sink is not None else 0
     answer = _chat_completion(
         settings=settings,
         messages=messages,
@@ -875,12 +796,6 @@ def generate_answer(
         usage_sink=usage_sink,
         budget_remaining=budget_remaining,
     )
-    if (
-        usage_sink is not None
-        and len(usage_sink) > usage_start
-        and usage_sink[usage_start].skipped
-    ):
-        return no_data_answer(question)
     return answer or no_data_answer(question)
 
 

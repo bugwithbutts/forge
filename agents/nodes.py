@@ -32,7 +32,7 @@ from agents.llm import (
     understand_query,
     verify_answer,
 )
-from agents.state import AgentState, SubQuery, VerificationResult
+from agents.state import AgentState, ClarificationRequest, SubQuery, VerificationResult
 from agents.tokens import TokenUsage, sum_usage
 from rag.rag_pipeline import RAG
 
@@ -58,12 +58,7 @@ Node = Callable[[AgentState], dict[str, Any]]
 
 
 def _question(state: AgentState) -> str:
-    return (
-        state.get("standalone_query")
-        or state.get("last_user_question")
-        or state.get("query")
-        or ""
-    ).strip()
+    return (state.get("standalone_query") or state.get("query") or "").strip()
 
 
 def _has_searchable_anchor(question: str) -> bool:
@@ -101,18 +96,17 @@ def _subqueries(state: AgentState) -> list[SubQuery]:
     question = _question(state)
     if not question:
         return []
-    return [SubQuery(id=1, text=question, part_ids=[1], kind="fact", required=True)]
+    return [SubQuery(id=1, text=question, kind="fact", required=True)]
 
 
 def make_parse_dialog_node() -> Node:
     """Создать узел детерминированного разбора истории диалога."""
 
     def parse_dialog_node(state: AgentState) -> dict[str, Any]:
-        question = (state.get("query") or "").strip()
+        question = state.get("query") or ""
         history, last_question = parse_dialog(question)
         return {
             "history": history,
-            "last_user_question": last_question,
             "query": last_question,
         }
 
@@ -123,11 +117,7 @@ def make_understand_node(settings: Settings) -> Node:
     """Создать узел анализа вопроса и декомпозиции."""
 
     def understand(state: AgentState) -> dict[str, Any]:
-        last_question = (
-            state.get("last_user_question")
-            or state.get("query")
-            or ""
-        ).strip()
+        last_question = (state.get("query") or "").strip()
         usage: list[TokenUsage] = []
         result = understand_query(
             state.get("history") or [],
@@ -141,46 +131,18 @@ def make_understand_node(settings: Settings) -> Node:
         if clarification.needed and last_assistant_asked_question(
             state.get("history") or []
         ):
-            clarification = clarification.model_copy(
-                update={"needed": False, "question": ""}
-            )
+            clarification = ClarificationRequest()
         step_increment = 1 if any(not item.skipped for item in usage) else 0
         return {
-            "query": last_question,
             "standalone_query": result.standalone_query,
             "in_scope": result.in_scope,
             "clarification": clarification,
             "subqueries": subqueries,
-            "contexts": [],
-            "retrieval_attempts": 0,
-            "answer_attempts": 0,
             "total_steps": state.get("total_steps", 0) + step_increment,
             "used_tokens": _add_usage(state, usage),
         }
 
     return understand
-
-
-def _interleave_chunks(groups: list[list[Any]]) -> list[Any]:
-    """Смешать результаты запросов по рангам, сохраняя порядок выдачи."""
-    result: list[Any] = []
-    seen: set[str] = set()
-    max_len = max((len(group) for group in groups), default=0)
-    for rank in range(max_len):
-        for group in groups:
-            if rank >= len(group):
-                continue
-            chunk = group[rank]
-            key = (
-                getattr(chunk, "chunk_id", "")
-                or getattr(chunk, "doc_id", "")
-                or str(id(chunk))
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            result.append(chunk)
-    return result
 
 
 def make_retrieve_node(rag: RAG) -> Node:
@@ -191,22 +153,25 @@ def make_retrieve_node(rag: RAG) -> Node:
         previous_contexts = list(state.get("contexts") or [])
         per_subquery: list[list[Any]] = []
         updated_subqueries: list[SubQuery] = []
+        searched_any = False
 
         for subquery in subqueries:
-            new_groups: list[list[Any]] = []
+            new_chunks: list[Any] = []
             tried_queries = list(subquery.tried_queries)
             attempts = subquery.attempts
             query = (subquery.text or "").strip()
             if query and query not in tried_queries:
                 search_failed = False
                 try:
-                    chunks = rag.search_chunks(query)
+                    searched_any = True
+                    chunks = list(rag.search_chunks(query) or [])
                 except Exception as exc:
                     logger.warning(
                         "RAG поиск упал для подзапроса %s: %s: %s",
                         subquery.id,
                         type(exc).__name__,
                         exc,
+                        exc_info=True,
                     )
                     chunks = []
                     search_failed = True
@@ -215,14 +180,10 @@ def make_retrieve_node(rag: RAG) -> Node:
                     "RAG поиск: подзапрос=%s, запрос=%r, найдено=%s, chunk_ids=%s",
                     subquery.id,
                     query,
-                    len(chunks or []),
-                    [
-                        getattr(chunk, "chunk_id", "")
-                        for chunk in (chunks or [])
-                    ],
+                    len(chunks),
+                    [getattr(chunk, "chunk_id", "") for chunk in chunks],
                 )
-                query_chunks: list[Any] = []
-                for chunk in chunks or []:
+                for chunk in chunks:
                     normalized = normalize_chunk(chunk, subquery.id)
                     if normalized is None:
                         logger.debug(
@@ -231,9 +192,7 @@ def make_retrieve_node(rag: RAG) -> Node:
                             getattr(chunk, "chunk_id", None),
                         )
                         continue
-                    query_chunks.append(normalized)
-                if query_chunks:
-                    new_groups.append(query_chunks)
+                    new_chunks.append(normalized)
                 if not search_failed:
                     tried_queries.append(query)
                     attempts += 1
@@ -243,7 +202,7 @@ def make_retrieve_node(rag: RAG) -> Node:
                 for chunk in previous_contexts
                 if subquery.id in chunk.subquery_ids
             ]
-            per_subquery.append(_interleave_chunks([old_chunks, *new_groups]))
+            per_subquery.append(new_chunks + old_chunks)
             updated_subqueries.append(
                 subquery.model_copy(
                     update={"tried_queries": tried_queries, "attempts": attempts}
@@ -266,10 +225,9 @@ def make_retrieve_node(rag: RAG) -> Node:
 
         return {
             "subqueries": updated_subqueries,
-            # RAG/reranker уже определили состав и порядок выдачи. Агент
-            # только дедуплицирует одинаковые chunk_id и ничего не отбрасывает.
             "contexts": merged_contexts,
-            "retrieval_attempts": state.get("retrieval_attempts", 0) + 1,
+            "retrieval_attempts": state.get("retrieval_attempts", 0)
+            + (1 if searched_any else 0),
         }
 
     return retrieve
@@ -411,7 +369,11 @@ def make_rewrite_node(settings: Settings) -> Node:
                         update={
                             "text": new_text,
                             "coverage": None,
+                            "evidence_type": None,
                             "missing_aspects": [],
+                            "missing_required_aspects": [],
+                            "missing_optional_details": [],
+                            "unsupported_user_assumptions": [],
                             "tried_queries": tried_queries,
                         }
                     )
@@ -428,7 +390,7 @@ def make_rewrite_node(settings: Settings) -> Node:
 
         return {
             "subqueries": updated,
-            "contexts": list(state.get("contexts") or []),
+            "missing_required_aspects": [],
             "total_steps": state.get("total_steps", 0) + rewrite_calls,
             "used_tokens": _add_usage(state, usage),
         }
@@ -492,17 +454,7 @@ def make_verify_node(settings: Settings) -> Node:
 
         total_steps = state.get("total_steps", 0)
         usage: list[TokenUsage] = []
-        if not contexts:
-            result = verify_answer(
-                question,
-                draft,
-                contexts,
-                settings=settings,
-                usage_sink=usage,
-                budget_remaining=_budget_remaining(state, settings),
-            )
-            step_increment = 0
-        elif total_steps >= settings.max_total_llm_calls:
+        if total_steps >= settings.max_total_llm_calls:
             result = fallback_verification(draft, contexts)
             step_increment = 0
         else:
@@ -574,9 +526,10 @@ def make_finalize_node() -> Node:
                     answer,
                     list(state.get("contexts") or []),
                 )
-                if any(
-                    marker in answer.lower()
-                    for marker in ("doc_id:", "chunk_id:", "[source:")
+                if re.search(
+                    r"(?:\[\s*)?(?:doc_id|chunk_id|source)\s*[:=]",
+                    answer,
+                    re.IGNORECASE,
                 ):
                     answer = no_data_answer(question)
                     status = "refused"
