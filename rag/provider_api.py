@@ -30,23 +30,36 @@ def env_float(name: str, default: float) -> float:
         return max(0.0, min(2.0, float(env(name))))
     except ValueError:
         return default
+    
+def required_env(*names: str) -> str:
+    for name in names:
+        value = os.getenv(name)
+        if value and value.strip():
+            return value.strip()
 
-DATA_DIR = Path(env("DATA_DIR", "data"))
-API_BASE = (env("LLM_BASE_URL") or env("BASE_URL") or env("OPENAI_BASE_URL")).rstrip("/")
-LLM_KEY = env("LLM_API_KEY") or env("OPENAI_API_KEY")
-RERANK_KEY = env("RERANKER_API_KEY") or LLM_KEY
+    raise ValueError(
+        f"Required environment variable is missing or empty: {' or '.join(names)}"
+    )
 
-LLM_MODEL = env("LLM_MODEL") or env("GEN_MODEL") or env("OPENAI_MODEL", "deepseek/deepseek-v4.1-flash")
-EMB_MODEL = env("EMB_MODEL", "baai/bge-m3")
-RERANKER_MODEL = env("RERANKER_MODEL", "cohere/rerank-5-fast")
+API_BASE = required_env(
+    "LLM_BASE_URL", "BASE_URL", "OPENAI_BASE_URL"
+).rstrip("/")
+
+LLM_KEY = required_env("LLM_API_KEY", "OPENAI_API_KEY")
+RERANK_KEY = os.getenv("RERANKER_API_KEY") or LLM_KEY
+EMBED_KEY = os.getenv("EMBEDDER_API_KEY") or LLM_KEY
+
+LLM_MODEL = required_env("LLM_MODEL")
+EMB_MODEL = required_env("EMB_MODEL")
+RERANKER_MODEL = required_env("RERANKER_MODEL")
 
 TOP_K = env_int("TOP_K", 4, 1, 8)
 RERANKER_TOP_N = env_int("RERANKER_TOP_N", 2, 1, 5)
 MAX_TOKENS = env_int("MAX_TOKENS", 1024, 128, 8192)
 MAX_WORKERS = env_int("MAX_WORKERS", 2, 1, 8)
 TEMPERATURE = env_float("TEMPERATURE", 0.0)
-CHUNKER = env("CHUNKER", "common")
-EMBED_KEY = env("EMBEDDER_API_KEY") or LLM_KEY
+
+CHUNKER = os.getenv("CHUNKER") or "common"
 SNIPPET_CHARS = 1200
 FALLBACK = "Не удалось получить ответ."
 WORD_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]{4,}")

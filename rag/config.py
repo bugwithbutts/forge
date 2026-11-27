@@ -22,7 +22,6 @@ class RAGConfig:
     use_reranker: bool = True
 
     # Индексы
-    use_faiss: bool = True
     use_dense: bool = True
     use_hybrid: bool = True
     hybrid_score_mode: str = "score"
