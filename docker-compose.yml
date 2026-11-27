@@ -26,8 +26,8 @@ services:
     volumes:
       # Отказы агента сохраняются на хосте для разбора.
       - ./to_resolve:/app/to_resolve
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     depends_on:
       postgres:
         condition: service_healthy
