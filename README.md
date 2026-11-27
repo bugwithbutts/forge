@@ -1,15 +1,15 @@
 # Ассистент
 
-Чат по внутренней базе знаний. Вопрос идёт в FastAPI, ответ возвращается потоком SSE. Поиск гибридный: BM25 по тексту + pgvector по сохранённым векторам, затем реранкер. Генерация ответа — через удалённый LLM. Локальных моделей и GPU нет.
+Чат по внутренней базе знаний. Вопрос идёт в FastAPI, ответ возвращается потоком SSE. BM25 и pgvector находят чанки, внешний реранкер упорядочивает их через `POST /rerank`, а агент передаёт контекст удалённой LLM.
 
 ## Запуск
 
-Нужны Docker и Compose v2. Заполните `.env` рядом с `docker-compose.yml`:
+Нужны Docker и Compose v2. Создайте `.env` рядом с `docker-compose.yml` по [шаблону](.env.example) и задайте параметры:
 
 - `POSTGRES_PASSWORD` — обязателен;
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` — чат-модель;
 - `EMB_MODEL`, `RERANKER_MODEL` — модели эмбеддингов и реранкера;
-- ключи для них задаются отдельно (`EMBEDDER_API_KEY`, `RERANKER_API_KEY`), иначе берётся `LLM_API_KEY`.
+- `TURNSTILE_ENABLED=true` и ключи `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` включают проверку Cloudflare перед доступом к чату. Для отключения задайте `TURNSTILE_ENABLED=false`.
 
 ```bash
 docker compose up -d --build
@@ -17,32 +17,31 @@ docker compose logs -f backend
 ```
 
 - чат: http://localhost:8080
-- API: http://localhost:8000/api/health
-- документация: http://localhost:8000/docs
+- готовность API: http://localhost:8080/api/health
 
 Проверка готовности:
 
 ```bash
-curl http://localhost:8000/api/health
+curl http://localhost:8080/api/health
 # {"status":"ok","agent":true}
 ```
 
 Пока индекс строится, `/api/chat` ждёт готовности до 240 с, а nginx отдаёт JSON с `Retry-After` вместо HTML-ошибки.
+
+При включённом Turnstile backend проверяет токен через Siteverify и выдаёт сессию на 2 часа. Для переключения проверки после изменения `.env` выполните `docker compose up -d backend`. Фронтенд получает настройку при открытии страницы. Подробности в [README бэкенда](backend/README.md).
 
 ## База знаний
 
 При старте `python -m database.bootstrap` (вызывается из `backend/docker-entrypoint.sh`):
 
 1. создаёт расширение `vector` и таблицу `chunks`;
-2. если таблица пуста — читает `dataset/merged.csv` и загружает чанки через embedding API одной транзакцией;
+2. если таблица пуста — читает CSV из `RAGConfig.chunks_csv_path` (по умолчанию `dataset/merged.csv`), вычисляет эмбеддинги через API и сохраняет чанки одной транзакцией;
 3. если чанки уже есть — импорт пропускается;
 4. если размерность сохранённых векторов не совпадает с `EMBEDDING_DIM` — таблица удаляется и создаётся заново.
 
-Одновременные старты сериализуются блокировкой PostgreSQL. Старт с заполненной БД занимает несколько секунд и не делает вызовов embedding API.
+Одновременные старты сериализуются блокировкой PostgreSQL. При старте с заполненной БД эмбеддинги корпуса берутся из PostgreSQL. При поиске API вычисляет эмбеддинг вопроса.
 
-Размерность задаётся в `database/create_tables.py` (`EMBEDDING_DIM = 4096`, модель `Qwen/Qwen3-Embedding-8B`). Смена модели требует изменения обоих значений: `EMB_MODEL` и `EMBEDDING_DIM`. У провайдера доступны `Qwen/Qwen3-Embedding-0.6B` (1024), `4B` (2560), `8B` (4096), `RERANKER_MODEL=Qwen/Qwen3-Reranker-8B`.
-
-Чтобы применить изменения CSV к заполненной таблице, очистите `chunks` и перезапустите backend — bootstrap импортирует корпус заново. Это платные вызовы embedding API (сейчас 542 чанка, батчами по 32).
+При смене модели эмбеддингов проверьте, что `EMB_MODEL` и `EMBEDDING_DIM` в `database/create_tables.py` соответствуют друг другу. Для `Qwen/Qwen3-Embedding-8B` размерность равна 4096. Чтобы загрузить обновлённый CSV с той же размерностью, понадобится очистить таблицу `chunks` и повторить импорт. Импорт вызывает платный API эмбеддингов.
 
 Формат CSV: обязательные колонки `chunk`, `metadata`, `title`; необязательная `head` попадает в `metadata.head_doc`. Том `postgres_data` переживает `docker compose down`; `docker compose down -v` удаляет данные.
 
@@ -55,8 +54,8 @@ agents/     LangGraph-агент, разбор реплик диалога, вы
 rag/        RAGConfig, RAG: BM25, pgvector, hybrid, реранкер;
             provider_api.py — вызовы embeddings/rerank API
 database/   подключение, схема, импорт CSV, bootstrap
-script/     no_llm_solution.py, local_solution.py, txt_to_csv.py, rag_review.py
-dataset/    merged.csv (542 чанка), questions.csv, result_chunks.csv
+script/     подготовка CSV, расшифровка сокращений, пакетный поиск
+dataset/    merged.csv, glossary.csv, extended.csv, questions.csv
 to_resolve/question/  JSON с ответами, которые агент не смог дать
 ```
 
@@ -64,18 +63,13 @@ to_resolve/question/  JSON с ответами, которые агент не �
 
 Отказы (`status == "refused"`) сохраняются в `to_resolve/question/`: `answer` и последние 10 реплик.
 
-## Скрипты
+## Документация по модулям
 
-Запуск из корня репозитория. Для локального запуска нужен PostgreSQL с pgvector; переменные БД должны быть выставлены до старта процесса. Compose подставляет `POSTGRES_HOST=postgres`, локально используйте `127.0.0.1`, `POSTGRES_USER=rag`, `POSTGRES_DB=legal_assistant`.
-
-```bash
-python script/no_llm_solution.py   # только поиск: чанки в submission.csv, без LLM
-python script/local_solution.py    # поиск + агент с LLM, ответы в submission.csv
-python script/txt_to_csv.py file.txt [out.csv]        # чанкование TXT
-python script/txt_to_csv.py folder/ [out/] [--merge]   # пакетно
-```
-
-Оба solution-скрипта строят индекс из PostgreSQL через `rag.build_from_database()`, а не из CSV.
+- [Backend](backend/README.md) — FastAPI, SSE и Turnstile.
+- [Frontend](frontend/README.md) — локальный запуск интерфейса.
+- [RAG](rag/README.md) — импорт корпуса, поиск и реранкинг.
+- [Скрипты](script/README.md) — подготовка чанков и пакетный запуск.
+- [Агенты](agents/README.md) — граф обработки запроса.
 
 ## API
 
@@ -83,36 +77,47 @@ python script/txt_to_csv.py folder/ [out/] [--merge]   # пакетно
 | --- | --- | --- |
 | `GET` | `/` | описание сервиса |
 | `GET` | `/api/health` | `{"status":"ok","agent":true}` |
+| `GET` | `/api/turnstile/status` | состояние проверки и публичный ключ |
+| `POST` | `/api/turnstile/verify` | проверка токена и выдача сессии |
 | `POST` | `/api/chat` | SSE: `meta` → `token*` → `done` |
 | `GET` | `/api/conversations/{id}` | история диалога |
 | `DELETE` | `/api/conversations/{id}` | удалить диалог |
 | `POST` | `/api/conversations/{id}/close` | вкладка закрылась |
 
+Следующий пример рассчитан на запуск с отключённым Turnstile. При включённой проверке запросы к чату и диалогам требуют сессионную cookie.
+
 ```bash
 curl -N http://localhost:8080/api/chat \
   -H "Content-Type: application/json" \
-  -d '{"query":"Какая арендная плата по договору аренды?","conversation_id":"tab-1"}'
+  -d '{"query":"Какая арендная плата по договору аренды?","conversation_id":"tab-test-123"}'
 ```
 
 Подробности про SSE и жизненный цикл диалога — `backend/README.md`.
 
 ## Локальная разработка и тесты
 
+Для запуска вне Docker подготовьте PostgreSQL с pgvector и экспортируйте настройки подключения и API из `.env`. В отдельных терминалах из корня проекта запустите бэкенд и фронтенд:
+
 ```bash
-pip install -r backend/requirements.txt
+python -m pip install -r backend/requirements.txt
 python -m database.bootstrap
-uvicorn backend.main:app --reload --port 8000     # из корня проекта
+uvicorn backend.main:app --reload --port 8000
+```
 
-cd frontend && npm install && npm run dev         # http://localhost:5173
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
-python -m pytest backend/test_main.py -q
+Vite открывает чат на http://localhost:5173. Документация локального FastAPI доступна на http://localhost:8000/docs.
+
+Тесты из корня проекта:
+
+```bash
+python -m pip install -r backend/requirements-dev.txt
+python -m pytest -q backend
 python -m unittest database.test_bootstrap -v
 ```
 
-Тесты backend подменяют агента заглушкой: проверяют SSE, историю и закрытие вкладки. Тест bootstrap требует доступной БД с pgvector.
-
-## Минимум ресурсов
-
-1–2 vCPU, 2 ГБ RAM, 20 ГБ диска; GPU не нужен. Текущий стек потребляет около 300 МБ памяти, образы — около 1,5 ГБ. При сборке образов на сервере закладывайте 30+ ГБ: build-кэш быстро растёт.
-
-Стек: React · TypeScript · FastAPI · LangGraph · PostgreSQL + pgvector · BM25 · SSE · Docker · nginx.
+Тесты бэкенда проверяют SSE, историю и Turnstile с заглушками. Тесты bootstrap требуют доступного PostgreSQL с pgvector и создают отдельную тестовую схему.
