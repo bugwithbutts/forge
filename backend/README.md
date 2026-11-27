@@ -22,15 +22,10 @@ python -m database.bootstrap
 uvicorn backend.main:app --reload --port 8000
 ```
 
-Команды выполняются из корня проекта. Для локального запуска нужен работающий
-PostgreSQL с расширением pgvector и переменная окружения `DATABASE_URL`.
-Bootstrap заполняет только пустую таблицу. Для чат-модели укажите
-`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` в корневом `.env`.
-Эмбеддинги считаются локально моделью `models/multilingual-e5-small`.
-
-Если каталога `models/multilingual-e5-small` нет, бэкенд берёт копию из
-`/opt/models/multilingual-e5-small`, которая скачивается при сборке образа
-(см. раздел «Docker»).
+Команды запускаются из корня проекта. Перед запуском экспортируйте настройки
+PostgreSQL с pgvector и переменные API из [`.env.example`](../.env.example).
+Bootstrap заполняет пустую таблицу `chunks` из `RAGConfig.chunks_csv_path`.
+Эмбеддинги, реранкинг и генерация используют внешние API.
 
 Документация — http://127.0.0.1:8000/docs.
 
@@ -40,10 +35,15 @@ Bootstrap заполняет только пустую таблицу. Для ч
 | --- | --- | --- |
 | `GET` | `/` | описание сервиса |
 | `GET` | `/api/health` | `{"status":"ok","agent":true}` |
+| `GET` | `/api/turnstile/status` | состояние проверки и публичный ключ виджета |
+| `POST` | `/api/turnstile/verify` | проверка токена Cloudflare и выдача сессии |
 | `POST` | `/api/chat` | поток SSE: `meta` → `token*` → `done` |
 | `GET` | `/api/conversations/{id}` | история диалога |
 | `DELETE` | `/api/conversations/{id}` | сброс диалога |
 | `POST` | `/api/conversations/{id}/close` | сигнал «вкладка закрылась» |
+
+При включённом Turnstile маршруты чата и диалогов требуют действительную сессию.
+Без неё API возвращает `401`.
 
 ### `POST /api/chat`
 
@@ -87,12 +87,11 @@ data: [DONE]
 ## Тесты
 
 ```bash
-pip install -r requirements-dev.txt
-cd backend
-pytest -q
+pip install -r backend/requirements-dev.txt
+python -m pytest -q backend
 ```
 
-Тесты не поднимают реальный RAG: `main.AGENT` подменяется заглушкой.
+Тесты используют агента-заглушку. В тестах Turnstile также подменяются Cloudflare и хранилище сессий.
 
 ## Docker
 
@@ -111,16 +110,9 @@ pytest -q
 docker compose up --build
 ```
 
-- зависимости ставятся при сборке образа;
-- корпус `dataset/result_chunks.csv` копируется в образ для первичного импорта в PostgreSQL;
-- при сборке в образ скачивается модель `intfloat/multilingual-e5-small`
-  (`/opt/models`), поэтому `docker compose up --build` работает и на чистом
-  клоне без `./models`; лишние веса (`pytorch_model.bin`, `onnx`, `openvino`)
-  не тянутся;
-- если `./models` заполнен, Compose монтирует его в `/app/models`, и `main.py`
-  предпочитает монтированную копию запасной из образа;
-- фронтенд собирается там же и проксирует `/api` на бэкенд;
-- значения `LLM_*` Compose берёт из `.env` рядом с `docker-compose.yml`.
+Образ бэкенда включает папку `dataset/`. При запуске контейнера
+`docker-entrypoint.sh` выполняет импорт в PostgreSQL перед стартом Uvicorn.
+Compose читает настройки API и Turnstile из корневого `.env`.
 
 Backend всегда выполняет векторный поиск в PostgreSQL через pgvector. Состояние импорта
 и подготовки поиска видно в `docker compose logs -f backend`, а готовность
