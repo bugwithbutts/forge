@@ -37,12 +37,14 @@ class BootstrapTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
         self.frame = pd.DataFrame([
-            {"title": "doc", "chunk": f"text {i}", "metadata": "info", "head": "head"}
+            {"title": "doc", "chunk": f"text {i}", "metadata": "info"}
             for i in range(3)
         ])
         self.embedder = Mock()
         self.embedder.encode_passages.side_effect = lambda texts: np.full((len(texts), EMBEDDING_DIM), 0.1)
-        self.config = SimpleNamespace(embedder=self.embedder, batch_size=2)
+        self.config = SimpleNamespace(
+            embedder=self.embedder, batch_size=2, chunks_csv_path="dataset/custom.csv",
+        )
 
     def drop_schema(self, schema):
         with engine.begin() as connection:

@@ -16,7 +16,7 @@ def load_csv(path: str) -> pd.DataFrame:
     """Загрузка и проверка CSV."""
     df = pd.read_csv(path, keep_default_na=False)
 
-    required_columns = {"chunk", "metadata", "title", "head"}
+    required_columns = {"chunk", "metadata", "title"}
     missing = required_columns - set(df.columns)
 
     if missing:
@@ -55,15 +55,20 @@ def insert_chunks(session: Session, csv_path: str, config: "RAGConfig") -> int:
                 f"Ожидается {expected_shape}"
             )
 
-        session.add_all([
-            ChunkModel(
-                doc_id=str(row.title),
-                text=str(row.chunk),
-                metadata_={"info": str(row.metadata), "head_doc": str(row.head)},
-                embedding=embedding.tolist(),
+        chunks = []
+        for row, embedding in zip(rows, embeddings, strict=True):
+            metadata = {"info": str(row.metadata)}
+            if hasattr(row, "head"):
+                metadata["head_doc"] = str(row.head)
+            chunks.append(
+                ChunkModel(
+                    doc_id=str(row.title),
+                    text=str(row.chunk),
+                    metadata_=metadata,
+                    embedding=embedding.tolist(),
+                )
             )
-            for row, embedding in zip(rows, embeddings, strict=True)
-        ])
+        session.add_all(chunks)
         session.flush()
         print(f"[database] Подготовлено векторов: {start + len(rows)}/{len(df)}", flush=True)
 

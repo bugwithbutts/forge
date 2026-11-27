@@ -44,7 +44,7 @@ def main():
             print("[database] БД пуста, импорт CSV через embedding API", flush=True)
             imported = insert_chunks(
                 session,
-                str(repo_root / "dataset" / "result_chunks.csv"),
+                str(repo_root / config.chunks_csv_path),
                 config,
             )
         if not imported:

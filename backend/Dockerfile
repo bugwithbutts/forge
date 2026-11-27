@@ -16,7 +16,7 @@ COPY agents ./agents
 COPY database ./database
 
 # Корпус для первого импорта в PostgreSQL.
-COPY dataset/result_chunks.csv ./dataset/result_chunks.csv
+COPY dataset/ ./dataset
 
 WORKDIR /app/backend
 EXPOSE 8000

@@ -18,7 +18,7 @@ class RAGConfig:
 
     # Поиск RAG
     retrieval_type: str = "hybrid"  # "bm25", "dense" или "hybrid"
-    top_k: int = 5
+    top_k: int = 20
     use_reranker: bool = True
 
     # Индексы
@@ -35,6 +35,9 @@ class RAGConfig:
     max_chunk_chars: int = 10000
 
     n_reranks: int = 4
+
+    # CSV для первичного импорта в PostgreSQL. Путь относительно корня проекта или абсолютный.
+    chunks_csv_path: str = "dataset/merged.csv"
 
     def __post_init__(self) -> None:
         if self.client is None:
