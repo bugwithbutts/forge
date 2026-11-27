@@ -94,7 +94,7 @@ class RAG:
     def do_rerank(
         self, query: str, top_result: list[RetrievedChunk]
     ) -> list[RetrievedChunk]:
-        print(top_result[0])
+        # print(top_result[0])
         texts = [self.format_chunk(chunk) for chunk in top_result]
 
         # Реранкер возвращает (индекс, score)
