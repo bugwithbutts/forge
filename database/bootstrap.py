@@ -2,9 +2,19 @@
 
 from pathlib import Path
 
+import httpx
+from sqlalchemy import func, select
+
 from database.connection import SessionLocal
-from database.create_tables import create_schema
+from database.create_tables import EMBEDDING_DIM, ChunkModel, create_schema
 from database.import_csv import import_required, insert_chunks, lock_import
+
+
+def _stored_dim(session) -> int | None:
+    """Размерность уже сохранённых векторов (None, если таблица пуста)."""
+    statement = select(func.vector_dims(ChunkModel.embedding)).limit(1)
+    value = session.scalar(statement)
+    return int(value) if value is not None else None
 
 
 def main():
@@ -12,18 +22,31 @@ def main():
     with SessionLocal.begin() as session:
         lock_import(session)
         create_schema(session.connection())
+
+        stored_dim = _stored_dim(session)
+        if stored_dim is not None and stored_dim != EMBEDDING_DIM:
+            print(
+                f"[database] Старая размерность {stored_dim} != {EMBEDDING_DIM}, "
+                "пересоздаём таблицу",
+                flush=True,
+            )
+            ChunkModel.__table__.drop(bind=session.connection(), checkfirst=True)
+            create_schema(session.connection())
+
         if not import_required(session):
             return
 
         from rag.config import RAGConfig
 
         repo_root = Path(__file__).resolve().parents[1]
-        model_path = repo_root / "models" / "multilingual-e5-small"
-        if not (model_path / "config.json").is_file():
-            model_path = Path("/opt/models/multilingual-e5-small")
-        config = RAGConfig(embedding_model=str(model_path), use_reranker=False)
-        print(f"[database] БД пуста, начинаем импорт CSV. Модель: {model_path}", flush=True)
-        imported = insert_chunks(session, str(repo_root / "dataset" / "result_chunks.csv"), config)
+        with httpx.Client(timeout=120) as client:
+            config = RAGConfig(client=client, use_reranker=False)
+            print("[database] БД пуста, импорт CSV через embedding API", flush=True)
+            imported = insert_chunks(
+                session,
+                str(repo_root / config.chunks_csv_path),
+                config,
+            )
         if not imported:
             raise RuntimeError("После импорта таблица chunks осталась пустой")
     print(f"[database] Импорт завершён, сохранено чанков: {imported}", flush=True)

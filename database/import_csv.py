@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from database.connection import SessionLocal
-from database.create_tables import ChunkModel
+from database.create_tables import EMBEDDING_DIM, ChunkModel
 
 if TYPE_CHECKING:
     from rag.config import RAGConfig
@@ -16,7 +16,7 @@ def load_csv(path: str) -> pd.DataFrame:
     """Загрузка и проверка CSV."""
     df = pd.read_csv(path, keep_default_na=False)
 
-    required_columns = {"chunk", "metadata", "title", "head"}
+    required_columns = {"chunk", "metadata", "title"}
     missing = required_columns - set(df.columns)
 
     if missing:
@@ -48,22 +48,27 @@ def insert_chunks(session: Session, csv_path: str, config: "RAGConfig") -> int:
     for start in range(0, len(df), batch_size):
         rows = list(df.iloc[start:start + batch_size].itertuples(index=False))
         embeddings = config.embedder.encode_passages([str(row.chunk) for row in rows])
-        expected_shape = (len(rows), 384)
+        expected_shape = (len(rows), EMBEDDING_DIM)
         if embeddings.shape != expected_shape:
             raise ValueError(
                 f"Неверная размерность эмбеддингов: {embeddings.shape}. "
                 f"Ожидается {expected_shape}"
             )
 
-        session.add_all([
-            ChunkModel(
-                doc_id=str(row.title),
-                text=str(row.chunk),
-                metadata_={"info": str(row.metadata), "head_doc": str(row.head)},
-                embedding=embedding.tolist(),
+        chunks = []
+        for row, embedding in zip(rows, embeddings, strict=True):
+            metadata = {"info": str(row.metadata)}
+            if hasattr(row, "head"):
+                metadata["head_doc"] = str(row.head)
+            chunks.append(
+                ChunkModel(
+                    doc_id=str(row.title),
+                    text=str(row.chunk),
+                    metadata_=metadata,
+                    embedding=embedding.tolist(),
+                )
             )
-            for row, embedding in zip(rows, embeddings, strict=True)
-        ])
+        session.add_all(chunks)
         session.flush()
         print(f"[database] Подготовлено векторов: {start + len(rows)}/{len(df)}", flush=True)
 

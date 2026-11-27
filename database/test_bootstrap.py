@@ -16,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from database import bootstrap
 from database.connection import engine
-from database.create_tables import ChunkModel
+from database.create_tables import EMBEDDING_DIM, ChunkModel
 from rag.config import RAGConfig
 from rag.index.pgvector_dense import PgvectorRetriever
 from rag.rag_pipeline import RAG
@@ -37,12 +37,14 @@ class BootstrapTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
         self.frame = pd.DataFrame([
-            {"title": "doc", "chunk": f"text {i}", "metadata": "info", "head": "head"}
+            {"title": "doc", "chunk": f"text {i}", "metadata": "info"}
             for i in range(3)
         ])
         self.embedder = Mock()
-        self.embedder.encode_passages.side_effect = lambda texts: np.full((len(texts), 384), 0.1)
-        self.config = SimpleNamespace(embedder=self.embedder, batch_size=2)
+        self.embedder.encode_passages.side_effect = lambda texts: np.full((len(texts), EMBEDDING_DIM), 0.1)
+        self.config = SimpleNamespace(
+            embedder=self.embedder, batch_size=2, chunks_csv_path="dataset/custom.csv",
+        )
 
     def drop_schema(self, schema):
         with engine.begin() as connection:
@@ -73,7 +75,7 @@ class BootstrapTests(unittest.TestCase):
         self.run_bootstrap()
         rag = RAG(RAGConfig(use_reranker=False))
         self.embedder.encode_passages.reset_mock()
-        self.embedder.encode_queries.return_value = np.full((1, 384), 0.1)
+        self.embedder.encode_queries.return_value = np.full((1, EMBEDDING_DIM), 0.1)
         rag.embedder = self.embedder
 
         rag.build_from_database()
@@ -96,12 +98,12 @@ class BootstrapTests(unittest.TestCase):
 
     def test_failed_import_rolls_back_and_retry_succeeds(self):
         self.embedder.encode_passages.side_effect = [
-            np.full((2, 384), 0.1), RuntimeError("embedding failed"),
+            np.full((2, EMBEDDING_DIM), 0.1), RuntimeError("embedding failed"),
         ]
         with self.assertRaisesRegex(RuntimeError, "embedding failed"):
             self.run_bootstrap()
         self.assertFalse(inspect(engine).has_table("chunks", schema=self.schema))
-        self.embedder.encode_passages.side_effect = lambda texts: np.full((len(texts), 384), 0.1)
+        self.embedder.encode_passages.side_effect = lambda texts: np.full((len(texts), EMBEDDING_DIM), 0.1)
         self.run_bootstrap()
         self.assertEqual(self.count(), 3)
 

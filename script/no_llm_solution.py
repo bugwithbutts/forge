@@ -19,14 +19,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from pathlib import Path
-from rag.config import RAGConfig
-from rag.rag_pipeline import RAG
 # import httpx
 from dotenv import load_dotenv
-from rag.index.contracts import RetrievedChunk
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(_REPO_ROOT / ".env", override=False)
-
+from rag.index.contracts import RetrievedChunk
+from rag.config import RAGConfig
+from rag.rag_pipeline import RAG
 from agents.service import AgentService
 from agents.bootstrap import build_local_service
 
@@ -144,12 +143,8 @@ def generate(docs: list[RetrievedChunk]) -> str:
 def main() -> None:
     questions = load_questions(find_file("questions.csv"))
     # documents = load_documents(find_file("kb.zip", "knowledge-base.zip", "knowledge_base.zip"))
-    import pandas as pd
-    docs = "./dataset/result_chunks.csv"
-    docs = pd.read_csv(docs)
-
-    rag_client = RAG(RAGConfig(use_reranker=False))
-    rag_client.build(docs)
+    rag_client = RAG(RAGConfig(use_reranker=True))
+    rag_client.build_from_database()
 
     def work(position: int, question: str) -> tuple[int, str]:
         try:
