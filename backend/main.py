@@ -38,10 +38,11 @@ load_dotenv(_REPO_ROOT / ".env", override=False)
 # Логи не нужны: глушим всё, включая uvicorn и print-логи библиотек.
 logging.disable(logging.CRITICAL)
 
-from fastapi import FastAPI, HTTPException, Response  # noqa: E402
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
+from backend import turnstile  # noqa: E402
 
 from agents.service import AgentService  # noqa: E402
 from rag.config import RAGConfig  # noqa: E402
@@ -133,6 +134,7 @@ async def prepare() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    await asyncio.to_thread(turnstile.initialize)
     warmup_task = asyncio.create_task(prepare())
     sweeper_task = asyncio.create_task(sweeper())
     try:
@@ -143,6 +145,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Assistant API", lifespan=lifespan)
+app.include_router(turnstile.router)
+chat_routes = APIRouter(prefix="/api", dependencies=[Depends(turnstile.require_session)])
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -371,7 +375,7 @@ def health() -> dict:
     return {"status": "starting", "agent": False}
 
 
-@app.post("/api/chat")
+@chat_routes.post("/chat")
 async def chat(req: ChatRequest) -> StreamingResponse:
     query = req.query.strip()
     if not query:
@@ -388,7 +392,7 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     )
 
 
-@app.get("/api/conversations/{cid}")
+@chat_routes.get("/conversations/{cid}")
 def get_conversation(cid: str, ts: int | None = None) -> dict:
     conversation = _HISTORY.get(cid)
     if conversation is None:
@@ -397,14 +401,14 @@ def get_conversation(cid: str, ts: int | None = None) -> dict:
     return {"conversationId": cid, "turns": conversation.turns}
 
 
-@app.delete("/api/conversations/{cid}", status_code=204)
+@chat_routes.delete("/conversations/{cid}", status_code=204)
 def delete_conversation(cid: str) -> Response:
     _HISTORY.pop(cid, None)
     _CHAT_LOCKS.pop(cid, None)
     return Response(status_code=204)
 
 
-@app.post("/api/conversations/{cid}/close")
+@chat_routes.post("/conversations/{cid}/close")
 def close_conversation(cid: str, ts: int | None = None) -> dict:
     conversation = _HISTORY.get(cid)
     if conversation is None:
@@ -414,3 +418,6 @@ def close_conversation(cid: str, ts: int | None = None) -> dict:
         return {"status": "stale"}
     conversation.closing_at = time.monotonic()
     return {"status": "ok"}
+
+
+app.include_router(chat_routes)

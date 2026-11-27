@@ -37,7 +37,8 @@ class RefusingAgent(FakeAgent):
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    monkeypatch.setenv("TURNSTILE_ENABLED", "false")
     main._HISTORY.clear()
     main._CHAT_LOCKS.clear()
     main.AGENT = FakeAgent()

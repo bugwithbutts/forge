@@ -96,6 +96,15 @@ pytest -q
 
 ## Docker
 
+Для защиты чата создайте виджет Cloudflare Turnstile для домена сайта и укажите
+ключи `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` и `TURNSTILE_ENABLED=true` в
+`.env`. Бэкенд хранит двухчасовые сессии в отдельной таблице PostgreSQL и
+передаёт браузеру публичный ключ виджета.
+
+Чтобы отключить проверку, задайте `TURNSTILE_ENABLED=false` и примените
+конфигурацию командой `docker compose up -d backend`. Фронтенд читает настройку
+при открытии сайта.
+
 Из корня репозитория:
 
 ```bash

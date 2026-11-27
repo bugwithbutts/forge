@@ -77,6 +77,12 @@ const RETRY_STATUSES = new Set([502, 503, 504])
 const RETRY_ATTEMPTS = 10
 const RETRY_DELAY_MS = 1000
 
+export const SESSION_REQUIRED_EVENT = 'assistant:session-required'
+
+function checkSession(response: Response): void {
+  if (response.status === 401) window.dispatchEvent(new Event(SESSION_REQUIRED_EVENT))
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -118,6 +124,7 @@ export async function* ask(
 ): AsyncGenerator<AskEvent> {
   const res = await postChat(query, conversationId, signal)
 
+  checkSession(res)
   if (!res.ok || !res.body) throw new Error(`API ответил статусом ${res.status}`)
 
   const reader = res.body.getReader()
@@ -153,11 +160,13 @@ export async function* ask(
 
 export async function loadConversation(id: string): Promise<Turn[]> {
   const res = await fetch(`/api/conversations/${id}?ts=${Date.now()}`)
+  checkSession(res)
   if (!res.ok) return []
   const data = (await res.json()) as { turns?: Turn[] }
   return data.turns ?? []
 }
 
 export async function resetConversation(id: string): Promise<void> {
-  await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
+  const response = await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
+  checkSession(response)
 }
