@@ -46,7 +46,6 @@ data
 per.py
 models
 qdrant_storage/
-dataset/questions.csv
 submission.csv
 rag_review.html
 rag/for_script
