@@ -1,4 +1,4 @@
-"""Минимальный пример сабмита ПСБ: embeddings + rerank + LLM.
+"""Минимальный пример сабмита: embeddings + rerank + LLM.
 
 Это учебный каркас, а не полноценное RAG-решение: используется только
 простой поиск по словам среди документов и короткие текстовые фрагменты.
@@ -17,16 +17,14 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from xml.etree import ElementTree as ET
-from pathlib import Path
-from rag.config import RAGConfig
-from rag.rag_pipeline import RAG
-# import httpx
 from dotenv import load_dotenv
-from rag.index.contracts import RetrievedChunk
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(_REPO_ROOT / ".env", override=False)
 
+from rag.config import RAGConfig
+from rag.rag_pipeline import RAG
+from rag.index.contracts import RetrievedChunk
 from agents.service import AgentService
 from agents.bootstrap import build_local_service
 from agents.logging_setup import question_context
@@ -130,12 +128,8 @@ def join(a: list[tuple[str, str]],
 
 def main() -> None:
     questions = load_questions(find_file("questions.csv"))
-    documents = load_documents(find_file("kb.zip", "knowledge-base.zip", "knowledge_base.zip"))
-    import pandas as pd
-    docs = "./dataset/result_chunks.csv"
-    docs = pd.read_csv(docs)
     rag_client = RAG(RAGConfig())
-    rag_client.build(docs)
+    rag_client.build_from_database()
     service = build_local_service(rag_client)
 
     def work(position: int, qid: str, question: str) -> tuple[int, str]:

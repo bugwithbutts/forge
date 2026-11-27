@@ -1,4 +1,4 @@
-"""FastAPI-бэкенд чат-бота «Юридический ассистент ПСБ».
+"""FastAPI-бэкенд чат-бота «Ассистент».
 
 Диалог живёт в памяти процесса: фронт присылает только новый вопрос и
 ``conversation_id``, а бэкенд сам собирает историю в строку для агента.
@@ -30,13 +30,14 @@ if str(_REPO_ROOT) not in sys.path:
 
 from dotenv import load_dotenv
 
+import httpx
+
 # .env грузим до импорта rag/agents: они читают настройки на уровне модулей.
 load_dotenv(_REPO_ROOT / ".env", override=False)
 
 # Логи не нужны: глушим всё, включая uvicorn и print-логи библиотек.
 logging.disable(logging.CRITICAL)
 
-import pandas as pd  # noqa: E402
 from fastapi import FastAPI, HTTPException, Response  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
@@ -46,11 +47,6 @@ from agents.service import AgentService  # noqa: E402
 from rag.config import RAGConfig  # noqa: E402
 from rag.rag_pipeline import RAG  # noqa: E402
 
-DOCS_PATH = _REPO_ROOT / "dataset" / "result_chunks.csv"
-# Модель эмбеддингов: сначала смонтированная с хоста, затем запасная из образа.
-MODEL_PATH = _REPO_ROOT / "models" / "multilingual-e5-small"
-BAKED_MODEL_PATH = Path("/opt/models/multilingual-e5-small")
-
 MAX_TURNS = 8              # реплик в запросе к агенту
 MAX_CHARS = 6000           # суммарная длина истории
 IDLE_TTL = 30 * 60         # секунд без активности до удаления
@@ -59,6 +55,7 @@ WARMUP_TIMEOUT = 240       # сколько ждать готовности ин
 
 ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 ROLE = {"user": "Пользователь", "assistant": "Ассистент"}
+_UNRESOLVED_DIR = _REPO_ROOT / "to_resolve" / "question"
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
@@ -94,22 +91,8 @@ _CHAT_LOCKS: dict[str, asyncio.Lock] = {}
 # ---------------------------------------------------------------------------
 
 
-def _resolve_model_path() -> Path:
-    """Выбрать каталог модели эмбеддингов.
-
-    На хосте ``./models`` может быть пустым: Compose всё равно монтирует его
-    в ``/app/models`` (только для чтения), поэтому проверяем сначала монтирование,
-    а затем копию, загруженную в образ при сборке.
-    """
-    for candidate in (MODEL_PATH, BAKED_MODEL_PATH):
-        if (candidate / "config.json").is_file():
-            return candidate
-    # Ничего не нашли — вернуть ожидаемый путь, чтобы ошибка была понятной.
-    return MODEL_PATH
-
-
 def warm_up() -> None:
-    """Прочитать корпус, собрать локальный индекс и создать агента."""
+    """Подготовить поиск по сохранённым чанкам PostgreSQL и создать агента."""
     global AGENT, _WARMUP_ERROR
     if AGENT is not None:
         return
@@ -118,14 +101,14 @@ def warm_up() -> None:
         if AGENT is not None:
             return
 
+        client = httpx.Client(timeout=120)
         rag = RAG(
             RAGConfig(
-                embedding_type="local",
-                embedding_model=str(_resolve_model_path()),
-                use_reranker=False,
+                client=client,
+                use_reranker=True,
             )
         )
-        rag.build(pd.read_csv(DOCS_PATH))
+        rag.build_from_database()
         AGENT = AgentService(rag)
         _WARMUP_ERROR = None
 
@@ -143,6 +126,7 @@ async def prepare() -> None:
         await asyncio.to_thread(warm_up)
     except Exception as exc:  # noqa: BLE001 — показываем причину в /api/health
         _WARMUP_ERROR = f"{type(exc).__name__}: {exc}"
+        print(f"[rag] Ошибка подготовки поиска: {_WARMUP_ERROR}", file=sys.stderr, flush=True)
     finally:
         _READY.set()
 
@@ -158,7 +142,7 @@ async def lifespan(_: FastAPI):
         warmup_task.cancel()
 
 
-app = FastAPI(title="PSB Legal Assistant API", lifespan=lifespan)
+app = FastAPI(title="Assistant API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -206,6 +190,17 @@ def trim(turns: list[dict[str, str]]) -> list[dict[str, str]]:
     while turns and turns[-1]["role"] != "user":
         turns.pop()
     return turns
+
+
+def save_unresolved(cid: str, answer: str, turns: list[dict[str, str]]) -> Path:
+    """Сохранить отказ агента: ответ и последние реплики диалога."""
+    _UNRESOLVED_DIR.mkdir(parents=True, exist_ok=True)
+    path = _UNRESOLVED_DIR / f"{cid}_{uuid.uuid4().hex[:8]}.json"
+    payload = {"answer": answer, "dialog": turns}
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return path
 
 
 def _conversation(cid: str) -> Conversation:
@@ -346,6 +341,9 @@ async def _stream(
         conversation.turns.append({"role": "assistant", "content": answer})
         conversation.touched_at = time.monotonic()
 
+        if result.status == "refused":
+            save_unresolved(cid, answer, conversation.turns[-10:])
+
         for piece in chunk_text(answer):
             yield sse({"type": "token", "text": piece})
             await asyncio.sleep(0)
@@ -361,7 +359,7 @@ async def _stream(
 
 @app.get("/")
 def root() -> dict:
-    return {"service": "PSB Legal Assistant API", "docs": "/docs"}
+    return {"service": "Assistant API", "docs": "/docs"}
 
 
 @app.get("/api/health")

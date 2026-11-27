@@ -1,4 +1,4 @@
-# Backend — FastAPI-сервис чат-бота «Юридический ассистент ПСБ»
+# Backend — FastAPI-сервис чат-бота «Ассистент»
 
 Сервис принимает новый вопрос и `conversation_id`, хранит историю диалога в
 памяти процесса и отдаёт ответ агента потоком SSE.
@@ -17,14 +17,16 @@
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cd backend
-uvicorn main:app --reload --port 8000
+pip install -r backend/requirements.txt
+python -m database.bootstrap
+uvicorn backend.main:app --reload --port 8000
 ```
 
-Эмбеддинги считаются локально моделью `models/multilingual-e5-small`
-(путь задан в `main.py`). Нужен только `.env` в корне репозитория с
-`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` — это чат-модель.
+Команды выполняются из корня проекта. Для локального запуска нужен работающий
+PostgreSQL с расширением pgvector и переменная окружения `DATABASE_URL`.
+Bootstrap заполняет только пустую таблицу. Для чат-модели укажите
+`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` в корневом `.env`.
+Эмбеддинги считаются локально моделью `models/multilingual-e5-small`.
 
 Если каталога `models/multilingual-e5-small` нет, бэкенд берёт копию из
 `/opt/models/multilingual-e5-small`, которая скачивается при сборке образа
@@ -101,7 +103,7 @@ docker compose up --build
 ```
 
 - зависимости ставятся при сборке образа;
-- корпус `dataset/result_chunks.csv` копируется в образ;
+- корпус `dataset/result_chunks.csv` копируется в образ для первичного импорта в PostgreSQL;
 - при сборке в образ скачивается модель `intfloat/multilingual-e5-small`
   (`/opt/models`), поэтому `docker compose up --build` работает и на чистом
   клоне без `./models`; лишние веса (`pytorch_model.bin`, `onnx`, `openvino`)
@@ -111,4 +113,6 @@ docker compose up --build
 - фронтенд собирается там же и проксирует `/api` на бэкенд;
 - значения `LLM_*` Compose берёт из `.env` рядом с `docker-compose.yml`.
 
-Логи отключены в `main.py` (`logging.disable`), healthcheck в Compose нет.
+Backend всегда выполняет векторный поиск в PostgreSQL через pgvector. Состояние импорта
+и подготовки поиска видно в `docker compose logs -f backend`, а готовность
+показывает `/api/health`.

@@ -46,8 +46,16 @@ data
 per.py
 models
 qdrant_storage/
-dataset/questions.csv
 submission.csv
 rag_review.html
 rag/for_script
 .coverage
+
+opencode.json
+
+# Отказы агента для ручного разбора
+to_resolve/
+
+script/txt-files
+script/csv-files
+
