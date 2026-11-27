@@ -36,7 +36,7 @@ class RAGConfig:
     n_reranks: int = 5
 
     # CSV для первичного импорта в PostgreSQL. Путь относительно корня проекта или абсолютный.
-    chunks_csv_path: str = "dataset/merged.csv"
+    chunks_csv_path: str = "dataset/extended.csv"
 
     def __post_init__(self) -> None:
         if self.client is None:
