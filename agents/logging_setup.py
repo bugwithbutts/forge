@@ -6,7 +6,8 @@
 
 Настраивается только логгер ``agents``, поэтому в файл не попадают логи
 сторонних библиотек. Записываются метаданные вызовов, без текста промптов
-и ответов.
+и ответов. В каждой строке есть ``question_id``: его привязывает
+``question_context`` на время обработки вопроса.
 
 Где включается
 --------------
@@ -19,14 +20,36 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
-__all__ = ["setup_logging"]
+__all__ = ["question_context", "setup_logging"]
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _LOGGER_NAME = "agents"
 _OFF_VALUES = {"off", "0", "false", "no"}
+_QUESTION_ID: ContextVar[str] = ContextVar("question_id", default="-")
+
+
+class _QuestionIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.question_id = _QUESTION_ID.get()
+        return True
+
+
+@contextmanager
+def question_context(question_id: str | None = None) -> Iterator[str]:
+    """Привязать id вопроса ко всем строкам лога внутри контекста."""
+    qid = (question_id or "").strip() or uuid.uuid4().hex[:8]
+    token = _QUESTION_ID.set(qid)
+    try:
+        yield qid
+    finally:
+        _QUESTION_ID.reset(token)
 
 
 def _resolve_log_file() -> Path | None:
@@ -63,13 +86,15 @@ def setup_logging() -> Path | None:
     level = getattr(logging, level_name, logging.INFO)
 
     formatter = logging.Formatter(
-        "%(asctime)s %(levelname)s %(name)s: %(message)s",
+        "%(asctime)s %(levelname)s question_id=%(question_id)s %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    question_id_filter = _QuestionIdFilter()
 
     console = logging.StreamHandler()
     console.setLevel(level)
     console.setFormatter(formatter)
+    console.addFilter(question_id_filter)
     logger.addHandler(console)
 
     log_file = _resolve_log_file()
@@ -78,6 +103,7 @@ def setup_logging() -> Path | None:
         file_handler = logging.FileHandler(log_file, encoding="utf-8")
         file_handler.setLevel(level)
         file_handler.setFormatter(formatter)
+        file_handler.addFilter(question_id_filter)
         logger.addHandler(file_handler)
 
     logger.setLevel(level)

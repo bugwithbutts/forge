@@ -36,7 +36,7 @@ class FakeRAG:
 def make_understand(question: str) -> UnderstandResult:
     return UnderstandResult(
         standalone_query=question,
-        in_scope=True,
+        prompt_injection=False,
         subqueries=[
             SubQuery(id=1, text=question, kind="fact", required=True)
         ],

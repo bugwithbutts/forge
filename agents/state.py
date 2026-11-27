@@ -79,7 +79,7 @@ class UnderstandResult(BaseModel):
     """Результат анализа вопроса: standalone-запрос и декомпозиция."""
 
     standalone_query: str = ""
-    in_scope: bool = True
+    prompt_injection: bool = False
     subqueries: list[SubQuery] = Field(default_factory=list)
     clarification: ClarificationRequest = Field(default_factory=ClarificationRequest)
 
@@ -126,7 +126,7 @@ class AgentState(TypedDict, total=False):
     query: str
     history: list[DialogTurn]
     standalone_query: str
-    in_scope: bool
+    prompt_injection: bool
     clarification: ClarificationRequest | None
     subqueries: list[SubQuery]
     contexts: list[ContextChunk]

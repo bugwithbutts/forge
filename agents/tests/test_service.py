@@ -33,7 +33,7 @@ class FakeRAG:
 def completion_responses() -> list[str]:
     return [
         (
-            '{"standalone_query":"налоги","in_scope":true,'
+            '{"standalone_query":"налоги","prompt_injection":false,'
             '"scope_reason":"ok","is_complex":false,'
             '"question_parts":[{"id":1,"text":"налоги","kind":"fact"}],'
             '"subqueries":[{"id":1,"text":"налоги","part_ids":[1],'
@@ -119,6 +119,34 @@ class AgentServiceTest(unittest.TestCase):
             config={"recursion_limit": 30},
         )
         self.assertEqual(answer, "ok")
+
+    def test_missing_status_is_logged_as_refusal(self) -> None:
+        with patch.object(
+            self.service._graph,
+            "invoke",
+            return_value={"answer": "ok"},
+        ), self.assertLogs("agents.service", level="INFO") as logs:
+            result = asyncio.run(self.service.aanswer("налоги"))
+
+        self.assertEqual(result.status, "refused")
+        self.assertIn(
+            "отказ: этап=service, причина=нет статуса от графа",
+            "\n".join(logs.output),
+        )
+
+    def test_empty_answer_is_logged_as_refusal(self) -> None:
+        with patch.object(
+            self.service._graph,
+            "invoke",
+            return_value={"answer": "", "status": "answered"},
+        ), self.assertLogs("agents.service", level="INFO") as logs:
+            result = asyncio.run(self.service.aanswer("налоги"))
+
+        self.assertEqual(result.status, "refused")
+        self.assertIn(
+            "отказ: этап=service, причина=пустой ответ от графа",
+            "\n".join(logs.output),
+        )
 
     def test_answered_result_drops_unneeded_clarification(self) -> None:
         with patch.object(

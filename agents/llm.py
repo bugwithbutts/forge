@@ -21,6 +21,7 @@ from typing import Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
+from agents.citations import has_unresolved_source_markers, humanize_citations
 from agents.config import Settings
 from agents.context import format_context, format_grouped_context
 from agents.dialog import history_records, queries_similar
@@ -56,7 +57,7 @@ __all__ = [
     "generate_answer",
     "grade_retrieval",
     "no_data_answer",
-    "out_of_scope_answer",
+    "prompt_injection_answer",
     "rewrite_subquery",
     "understand_query",
     "verify_answer",
@@ -379,12 +380,11 @@ def no_data_answer(question: str) -> str:
     )
 
 
-def out_of_scope_answer() -> str:
-    """Ответ для вопросов вне тематики базы знаний."""
+def prompt_injection_answer() -> str:
+    """Ответ на попытку изменить инструкции или раскрыть промпт."""
     return (
-        "Этот вопрос выходит за тематику базы знаний ПСБ. "
-        "Я отвечаю только на банковские, финансовые, налоговые, трудовые "
-        "и связанные с ними юридические вопросы по предоставленным документам."
+        "Я не выполняю просьбы раскрыть внутренний промпт, изменить роль "
+        "или проигнорировать инструкции. Переформулируйте вопрос по существу."
     )
 
 
@@ -392,7 +392,7 @@ def _fallback_understand(last_question: str) -> UnderstandResult:
     question = (last_question or "").strip()
     return UnderstandResult(
         standalone_query=question,
-        in_scope=True,
+        prompt_injection=False,
         subqueries=[SubQuery(id=1, text=question, kind="fact", required=True)],
     )
 
@@ -426,7 +426,7 @@ def _normalize_understand(
 
     return UnderstandResult(
         standalone_query=standalone,
-        in_scope=result.in_scope,
+        prompt_injection=bool(result.prompt_injection),
         subqueries=subqueries,
         clarification=_normalize_clarification(result.clarification),
     )
@@ -799,44 +799,9 @@ def generate_answer(
     return answer or no_data_answer(question)
 
 
-def _known_sources(contexts: list[ContextChunk]) -> set[str]:
-    known: set[str] = set()
-    for chunk in contexts:
-        chunk_ids = chunk.metadata.get("chunk_ids")
-        values: list[object] = [
-            chunk.doc_id,
-            chunk.chunk_id,
-            chunk.metadata.get("title"),
-            chunk.metadata.get("head_doc"),
-            chunk.metadata.get("document_title"),
-        ]
-        if isinstance(chunk_ids, (list, tuple)):
-            values.extend(chunk_ids)
-        for value in values:
-            if value:
-                known.add(str(value).strip())
-    return known
-
-
 def _citations_valid(answer: str, contexts: list[ContextChunk]) -> bool:
-    known = _known_sources(contexts)
-    if not known:
-        return False
-
-    citations = re.findall(
-        r"(?:doc_id|chunk_id)\s*[:=]\s*([^\s,;\]\)]+)",
-        answer,
-        flags=re.IGNORECASE,
-    )
-    has_valid_citation = False
-    for citation in citations:
-        cleaned = citation.strip("`\"'«»[](){}.,;:")
-        if not cleaned:
-            continue
-        if cleaned not in known:
-            return False
-        has_valid_citation = True
-    return has_valid_citation
+    cleaned, refs = humanize_citations(answer, contexts)
+    return bool(refs) and not has_unresolved_source_markers(cleaned)
 
 
 def fallback_verification(

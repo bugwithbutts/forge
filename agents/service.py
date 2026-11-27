@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from typing import Any
 
@@ -20,6 +21,8 @@ __all__ = ["AgentService"]
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+logger = logging.getLogger(__name__)
 
 
 class AgentService:
@@ -48,6 +51,10 @@ class AgentService:
     def _to_result(self, result: dict[str, Any]) -> AgentResult:
         answer = (result.get("answer") or "").strip()
         status = result.get("status") or "refused"
+        if not result.get("status"):
+            logger.info("отказ: этап=service, причина=нет статуса от графа")
+        if not answer:
+            logger.info("отказ: этап=service, причина=пустой ответ от графа")
         if not answer:
             answer = "Не удалось сформировать ответ."
             status = "refused"

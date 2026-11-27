@@ -16,7 +16,7 @@ from agents.clarification import (
     detect_context_ambiguity,
     last_assistant_asked_question,
 )
-from agents.citations import humanize_citations
+from agents.citations import has_unresolved_source_markers, humanize_citations
 from agents.config import Settings
 from agents.context import merge_contexts, normalize_chunk
 from agents.dialog import parse_dialog
@@ -27,7 +27,7 @@ from agents.llm import (
     generate_answer,
     grade_retrieval,
     no_data_answer,
-    out_of_scope_answer,
+    prompt_injection_answer,
     rewrite_subquery,
     understand_query,
     verify_answer,
@@ -61,19 +61,14 @@ def _question(state: AgentState) -> str:
     return (state.get("standalone_query") or state.get("query") or "").strip()
 
 
-def _has_searchable_anchor(question: str) -> bool:
-    """Проверить, есть ли в вопросе опора для пробного поиска."""
-    text = (question or "").strip()
-    if not text.endswith("?"):
-        return False
-    return bool(
-        re.search(
-            r"(?:ООО|ОАО|ЗАО|ИП)\s*[«\"']?[\wЁА-я-]+"
-            r"|«[^»]+»|"
-            r"(?:договор|контракт|соглашен\w*|склад|помещен\w*)",
-            text,
-            re.IGNORECASE,
-        )
+def _reason_text(text: str, fallback: str) -> str:
+    cleaned = " ".join((text or "").split())
+    return cleaned[:160] if cleaned else fallback
+
+
+def _log_refusal(stage: str, reason: str) -> None:
+    logger.info(
+        "отказ: этап=%s, причина=%s", stage, _reason_text(reason, "не указана")
     )
 
 
@@ -135,7 +130,7 @@ def make_understand_node(settings: Settings) -> Node:
         step_increment = 1 if any(not item.skipped for item in usage) else 0
         return {
             "standalone_query": result.standalone_query,
-            "in_scope": result.in_scope,
+            "prompt_injection": result.prompt_injection,
             "clarification": clarification,
             "subqueries": subqueries,
             "total_steps": state.get("total_steps", 0) + step_increment,
@@ -442,15 +437,15 @@ def make_verify_node(settings: Settings) -> Node:
         contexts = list(state.get("contexts") or [])
 
         if not draft:
-            return {
-                "verification": VerificationResult(
-                    verdict="refuse",
-                    grounded=False,
-                    citation_ok=False,
-                    core_answer_supported=False,
-                    reason="Пустой черновик ответа.",
-                )
-            }
+            result = VerificationResult(
+                verdict="refuse",
+                grounded=False,
+                citation_ok=False,
+                core_answer_supported=False,
+                reason="Пустой черновик ответа.",
+            )
+            _log_refusal("verify", result.reason)
+            return {"verification": result}
 
         total_steps = state.get("total_steps", 0)
         usage: list[TokenUsage] = []
@@ -467,6 +462,9 @@ def make_verify_node(settings: Settings) -> Node:
                 budget_remaining=_budget_remaining(state, settings),
             )
             step_increment = 1 if any(not item.skipped for item in usage) else 0
+
+        if result.verdict == "refuse":
+            _log_refusal("verify", result.reason)
 
         return {
             "verification": result,
@@ -498,16 +496,21 @@ def make_finalize_node() -> Node:
         coverage = state.get("coverage") or "none"
         verification = state.get("verification")
         draft = (state.get("answer_draft") or "").strip()
+        refusal_stage = "-"
+        refusal_reason = "-"
 
-        if not state.get("in_scope", True):
-            answer = out_of_scope_answer()
+        if state.get("prompt_injection", False):
+            answer = prompt_injection_answer()
             status = "refused"
+            refusal_stage, refusal_reason = "refuse", "prompt injection"
         elif verification is not None and verification.verdict == "refuse":
             answer = no_data_answer(question)
             status = "refused"
+            refusal_stage, refusal_reason = "verify", verification.reason
         elif not draft:
             answer = no_data_answer(question)
             status = "refused"
+            refusal_stage, refusal_reason = "finalize", "пустой черновик"
         else:
             answer = draft
             status = "partial" if coverage == "partial" else "answered"
@@ -521,24 +524,32 @@ def make_finalize_node() -> Node:
             if not answer:
                 answer = no_data_answer(question)
                 status = "refused"
+                refusal_stage, refusal_reason = (
+                    "finalize",
+                    "пусто после среза Источников",
+                )
             else:
                 answer, refs = humanize_citations(
                     answer,
                     list(state.get("contexts") or []),
                 )
-                if re.search(
-                    r"(?:\[\s*)?(?:doc_id|chunk_id|source)\s*[:=]",
-                    answer,
-                    re.IGNORECASE,
-                ):
+                if has_unresolved_source_markers(answer):
                     answer = no_data_answer(question)
                     status = "refused"
+                    refusal_stage, refusal_reason = (
+                        "finalize",
+                        "технические метки источника",
+                    )
                 elif refs:
                     sources = "\n".join(f"- {ref.label}" for ref in refs)
                     answer = f"{answer}\n\nИсточники:\n{sources}"
                 else:
                     answer = no_data_answer(question)
                     status = "refused"
+                    refusal_stage, refusal_reason = "finalize", "нет валидных ссылок"
+
+        if status == "refused":
+            _log_refusal(refusal_stage, refusal_reason)
 
         logger.info(
             "Итог по вопросу: status=%s, LLM-вызовов=%s, токенов≈%s",
@@ -555,10 +566,11 @@ def make_finalize_node() -> Node:
 
 
 def make_refuse_node() -> Node:
-    """Создать узел отказа для вопросов вне тематики."""
+    """Создать узел отказа для попыток prompt injection."""
 
     def refuse(state: AgentState) -> dict[str, Any]:
-        answer = out_of_scope_answer()
+        answer = prompt_injection_answer()
+        _log_refusal("refuse", "prompt injection")
         return {
             "answer": answer,
             "status": "refused",
@@ -569,15 +581,8 @@ def make_refuse_node() -> Node:
 
 def route_after_understand(state: AgentState) -> str:
     """Маршрут после анализа вопроса."""
-    if not state.get("in_scope", True):
+    if state.get("prompt_injection", False):
         return "refuse"
-    clarification = state.get("clarification")
-    if (
-        clarification is not None
-        and clarification.needed
-        and not _has_searchable_anchor(_question(state))
-    ):
-        return "clarify"
     return "retrieve"
 
 
