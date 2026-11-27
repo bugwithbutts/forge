@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from agents.config import Settings
 from agents.nodes import (
+    Node,
     make_clarify_node,
     make_finalize_node,
     make_generate_node,
@@ -25,6 +29,29 @@ from agents.state import AgentState
 from rag.rag_pipeline import RAG
 
 __all__ = ["build_graph"]
+
+logger = logging.getLogger(__name__)
+
+
+def _traced(name: str, node: Node) -> Node:
+    def wrapped(state: AgentState) -> dict[str, Any]:
+        update = node(state)
+        merged = {**state, **update}
+        verification = merged.get("verification")
+        clarification = merged.get("clarification")
+        logger.info(
+            "вершина=%s: status=%s, coverage=%s, verdict=%s, "
+            "уточнение=%s, чанков=%s",
+            name,
+            merged.get("status") or "-",
+            merged.get("coverage") or "-",
+            verification.verdict if verification else "-",
+            bool(getattr(clarification, "needed", False)),
+            len(merged.get("contexts") or []),
+        )
+        return update
+
+    return wrapped
 
 
 def build_graph(
@@ -48,16 +75,16 @@ def build_graph(
                    -> finalize -> END
     """
     graph = StateGraph(AgentState)
-    graph.add_node("parse_dialog", make_parse_dialog_node())
-    graph.add_node("understand", make_understand_node(settings))
-    graph.add_node("retrieve", make_retrieve_node(rag_client))
-    graph.add_node("grade", make_grade_node(settings))
-    graph.add_node("rewrite", make_rewrite_node(settings))
-    graph.add_node("generate", make_generate_node(settings))
-    graph.add_node("verify", make_verify_node(settings))
-    graph.add_node("clarify", make_clarify_node())
-    graph.add_node("finalize", make_finalize_node())
-    graph.add_node("refuse", make_refuse_node())
+    graph.add_node("parse_dialog", _traced("parse_dialog", make_parse_dialog_node()))
+    graph.add_node("understand", _traced("understand", make_understand_node(settings)))
+    graph.add_node("retrieve", _traced("retrieve", make_retrieve_node(rag_client)))
+    graph.add_node("grade", _traced("grade", make_grade_node(settings)))
+    graph.add_node("rewrite", _traced("rewrite", make_rewrite_node(settings)))
+    graph.add_node("generate", _traced("generate", make_generate_node(settings)))
+    graph.add_node("verify", _traced("verify", make_verify_node(settings)))
+    graph.add_node("clarify", _traced("clarify", make_clarify_node()))
+    graph.add_node("finalize", _traced("finalize", make_finalize_node()))
+    graph.add_node("refuse", _traced("refuse", make_refuse_node()))
 
     graph.add_edge(START, "parse_dialog")
     graph.add_edge("parse_dialog", "understand")

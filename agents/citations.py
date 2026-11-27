@@ -16,6 +16,7 @@ from agents.state import ContextChunk
 __all__ = [
     "SourceRef",
     "build_source_index",
+    "has_unresolved_source_markers",
     "humanize_citations",
 ]
 
@@ -32,6 +33,14 @@ _SOURCE_CITATION_RE = re.compile(
 _BRACKET_RE = re.compile(r"\[([^\]]+)\]")
 _ID_SPLIT_RE = re.compile(r"[,;]")
 _ID_CLEAN_CHARS = " \t\r\n`\"'«»[](){}.,;:"
+_TECHNICAL_MARKER_RE = re.compile(
+    r"(?:\[\s*)?(?:doc_id|chunk_id|source)\s*[:=]",
+    re.IGNORECASE,
+)
+
+
+def has_unresolved_source_markers(answer: str) -> bool:
+    return bool(_TECHNICAL_MARKER_RE.search(answer or ""))
 
 
 @dataclass(frozen=True)
@@ -69,7 +78,7 @@ def build_source_index(
             values.extend(chunk_ids)
 
         for value in values:
-            key = str(value).strip() if value is not None else ""
+            key = _clean_id(str(value)) if value is not None else ""
             if key and key not in index:
                 index[key] = ref
     return index
@@ -135,7 +144,6 @@ def humanize_citations(
             return match.group(0)
         labels: list[str] = []
         for ref in refs:
-            assert ref is not None
             if ref.label not in labels:
                 labels.append(ref.label)
             collect(ref)

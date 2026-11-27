@@ -165,18 +165,36 @@ class MergeContextsTest(unittest.TestCase):
             subquery_ids=[2],
         )
 
-        merged = merge_contexts([first, second], max_chunks=10)
+        merged = merge_contexts([first, second])
 
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0].subquery_ids, [1, 2])
 
-    def test_preserves_all_chunks_despite_legacy_max_chunks(self) -> None:
+    def test_keeps_same_chunk_id_from_different_docs(self) -> None:
+        first = ContextChunk(
+            doc_id="doc-1",
+            chunk_id="chunk-1",
+            text="Текст 1",
+            subquery_ids=[1],
+        )
+        second = ContextChunk(
+            doc_id="doc-2",
+            chunk_id="chunk-1",
+            text="Текст 2",
+            subquery_ids=[1],
+        )
+
+        merged = merge_contexts([first, second])
+
+        self.assertEqual([chunk.text for chunk in merged], ["Текст 1", "Текст 2"])
+
+    def test_preserves_all_chunks(self) -> None:
         chunks = [
             ContextChunk(doc_id=f"doc-{index}", chunk_id=f"chunk-{index}", text="Т")
             for index in range(5)
         ]
 
-        merged = merge_contexts(chunks, max_chunks=2)
+        merged = merge_contexts(chunks)
 
         self.assertEqual(
             [chunk.doc_id for chunk in merged],
@@ -320,7 +338,7 @@ class FormatContextTest(unittest.TestCase):
         self.assertIn("Первый пункт", formatted)
         self.assertIn("Второй пункт", formatted)
 
-    def test_ignores_legacy_max_chars_without_losing_text(self) -> None:
+    def test_preserves_all_text(self) -> None:
         chunk = ContextChunk(
             doc_id="doc-1",
             chunk_id="chunk-1",
@@ -329,7 +347,7 @@ class FormatContextTest(unittest.TestCase):
             subquery_ids=[1],
         )
 
-        formatted = format_context([chunk], max_chars=80)
+        formatted = format_context([chunk])
 
         self.assertIn("Т" * 200, formatted)
 

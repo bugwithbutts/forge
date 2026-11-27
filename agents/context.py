@@ -449,21 +449,14 @@ def normalize_chunk(chunk: Any, subquery_id: int) -> ContextChunk | None:
     Пустые чанки отбрасываются: если после ``strip()`` в тексте ничего не
     осталось, возвращается ``None``.
     """
-    if isinstance(chunk, (tuple, list)) and len(chunk) >= 2:
-        doc_id = _as_text(chunk[0])
-        chunk_id = doc_id
-        text = _as_text(chunk[1])
-        metadata: dict[str, Any] = {}
-        score = 0.0
-    else:
-        doc_id = _as_text(getattr(chunk, "doc_id", ""))
-        chunk_id = _as_text(getattr(chunk, "chunk_id", "")) or doc_id
-        metadata = _as_metadata(getattr(chunk, "metadata", None))
-        text = _as_text(getattr(chunk, "text", ""))
-        score = _as_float(getattr(chunk, "score", 0.0))
+    doc_id = _as_text(getattr(chunk, "doc_id", ""))
+    chunk_id = _as_text(getattr(chunk, "chunk_id", "")) or doc_id
+    metadata = _as_metadata(getattr(chunk, "metadata", None))
+    text = _as_text(getattr(chunk, "text", ""))
+    score = _as_float(getattr(chunk, "score", 0.0))
 
-        if not text:
-            text = _as_text(getattr(chunk, "page_content", ""))
+    if not text:
+        text = _as_text(getattr(chunk, "page_content", ""))
 
     if not text:
         return None
@@ -478,18 +471,18 @@ def normalize_chunk(chunk: Any, subquery_id: int) -> ContextChunk | None:
     )
 
 
-def merge_contexts(chunks: list[ContextChunk], max_chunks: int = 0) -> list[ContextChunk]:
-    """Дедуплицировать фрагменты, сохранив порядок выдачи RAG.
-
-    ``max_chunks`` оставлен в сигнатуре для совместимости, но намеренно не
-    применяется: количество результатов определяет retrieval/reranker.
-    """
-    merged: dict[str, ContextChunk] = {}
+def merge_contexts(chunks: list[ContextChunk]) -> list[ContextChunk]:
+    """Дедуплицировать фрагменты, сохранив порядок выдачи RAG."""
+    merged: dict[tuple[str, str], ContextChunk] = {}
     for chunk in chunks:
         if not chunk.text.strip():
             continue
 
-        key = chunk.chunk_id or f"{chunk.doc_id}:{len(merged)}"
+        key = (
+            (chunk.doc_id, chunk.chunk_id)
+            if chunk.chunk_id
+            else (chunk.doc_id, chunk.text)
+        )
         existing = merged.get(key)
         if existing is None:
             merged[key] = chunk.model_copy(deep=True)
@@ -752,15 +745,8 @@ def _compact_groups(
     return groups
 
 
-def format_context(chunks: list[ContextChunk], max_chars: int = 0) -> str:
-    """Передать все чанки в исходном порядке без обрезки.
-
-    ``max_chars`` оставлен для совместимости со старыми вызывающими кодами.
-    Он намеренно игнорируется: отбор и количество чанков определяются RAG и
-    реранкером, а не повторно агентом. Соседние непрерывные чанки только
-    компактно объединяются, сохраняя исходные ``chunk_ids``.
-    """
-    del max_chars
+def format_context(chunks: list[ContextChunk]) -> str:
+    """Передать все чанки в исходном порядке без обрезки."""
     blocks: list[str] = []
     for doc_id, group in _compact_groups(chunks):
         block = _format_document(doc_id, group)
@@ -772,10 +758,8 @@ def format_context(chunks: list[ContextChunk], max_chars: int = 0) -> str:
 def format_grouped_context(
     subqueries: list[Any],
     chunks: list[ContextChunk],
-    max_chars: int = 0,
 ) -> str:
     """Сгруппировать все найденные чанки по подзапросам без обрезки."""
-    del max_chars
     blocks: list[str] = []
     assigned: set[int] = set()
 

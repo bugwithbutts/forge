@@ -27,7 +27,6 @@ from rag.index.contracts import RetrievedChunk
 from rag.config import RAGConfig
 from rag.rag_pipeline import RAG
 from agents.service import AgentService
-from agents.bootstrap import build_local_service
 
 def env(name: str, default: str = "") -> str:
     value = os.getenv(name, "").strip()

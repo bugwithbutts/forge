@@ -36,11 +36,9 @@ class FakeRAG:
 def make_understand(question: str) -> UnderstandResult:
     return UnderstandResult(
         standalone_query=question,
-        in_scope=True,
-        scope_reason="тест",
-        is_complex=False,
+        prompt_injection=False,
         subqueries=[
-            SubQuery(id=1, text=question, part_ids=[1], kind="fact", required=True)
+            SubQuery(id=1, text=question, kind="fact", required=True)
         ],
     )
 
@@ -52,11 +50,9 @@ def make_grade() -> RetrievalGradeResult:
                 subquery_id=1,
                 coverage="full",
                 missing_aspects=[],
-                reason="ok",
             )
         ],
         overall="full",
-        missing_aspects=[],
     )
 
 
@@ -64,10 +60,8 @@ def make_verify() -> VerificationResult:
     return VerificationResult(
         verdict="pass",
         grounded=True,
-        answers_question=True,
         citation_ok=True,
-        premise_ok=True,
-        failure_type="none",
+        core_answer_supported=True,
         reason="ok",
     )
 

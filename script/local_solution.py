@@ -27,6 +27,7 @@ from rag.rag_pipeline import RAG
 from rag.index.contracts import RetrievedChunk
 from agents.service import AgentService
 from agents.bootstrap import build_local_service
+from agents.logging_setup import question_context
 
 def env(name: str, default: str = "") -> str:
     value = os.getenv(name, "").strip()
@@ -131,16 +132,17 @@ def main() -> None:
     rag_client.build_from_database()
     service = build_local_service(rag_client)
 
-    def work(position: int, question: str) -> tuple[int, str]:
-        try:
-            return position, service.answer(question)
-        except Exception as exc:
-            print(f"Ошибка вопроса {position}: {type(exc).__name__}: {exc}", file=sys.stderr)
-            return position, FALLBACK
+    def work(position: int, qid: str, question: str) -> tuple[int, str]:
+        with question_context(qid):
+            try:
+                return position, service.answer(question)
+            except Exception as exc:
+                print(f"Ошибка вопроса {position}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                return position, FALLBACK
     
     answers = [FALLBACK] * len(questions)
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = [pool.submit(work, i, question) for i, (_, question) in enumerate(questions)]
+        futures = [pool.submit(work, i, qid, question) for i, (qid, question) in enumerate(questions)]
         for finished, future in enumerate(as_completed(futures), 1):
             index, answer = future.result()
             answers[index] = answer

@@ -56,12 +56,19 @@ def estimate_messages_tokens(messages: Iterable[Any]) -> int:
     return sum(estimate_tokens(_message_text(message)) for message in messages)
 
 
+def _as_token_count(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _usage_from_metadata(response: Any) -> TokenUsage | None:
     usage_metadata = getattr(response, "usage_metadata", None)
     if isinstance(usage_metadata, dict):
-        input_tokens = int(usage_metadata.get("input_tokens") or 0)
-        output_tokens = int(usage_metadata.get("output_tokens") or 0)
-        total_tokens = int(usage_metadata.get("total_tokens") or 0)
+        input_tokens = _as_token_count(usage_metadata.get("input_tokens"))
+        output_tokens = _as_token_count(usage_metadata.get("output_tokens"))
+        total_tokens = _as_token_count(usage_metadata.get("total_tokens"))
         if input_tokens or output_tokens or total_tokens:
             return TokenUsage(
                 input_tokens=input_tokens,
@@ -73,9 +80,9 @@ def _usage_from_metadata(response: Any) -> TokenUsage | None:
     if isinstance(response_metadata, dict):
         token_usage = response_metadata.get("token_usage")
         if isinstance(token_usage, dict):
-            input_tokens = int(token_usage.get("prompt_tokens") or 0)
-            output_tokens = int(token_usage.get("completion_tokens") or 0)
-            total_tokens = int(token_usage.get("total_tokens") or 0)
+            input_tokens = _as_token_count(token_usage.get("prompt_tokens"))
+            output_tokens = _as_token_count(token_usage.get("completion_tokens"))
+            total_tokens = _as_token_count(token_usage.get("total_tokens"))
             if input_tokens or output_tokens or total_tokens:
                 return TokenUsage(
                     input_tokens=input_tokens,

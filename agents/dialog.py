@@ -20,7 +20,7 @@ __all__ = [
 ]
 
 _ROLE_RE = re.compile(
-    r"(?im)^\s*(Пользователь|Ассистент|Система|User|Assistant|System)\s*:\s*"
+    r"(?im)^[ \t]*(Пользователь|Ассистент|Система|User|Assistant|System)[ \t]*:[ \t]*"
 )
 _ROLE_MAP = {
     "пользователь": "user",
@@ -57,8 +57,7 @@ def parse_dialog(raw_input: str) -> tuple[list[DialogTurn], str]:
         start = match.end()
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         content = text[start:end].strip()
-        if content:
-            turns.append(DialogTurn(role=role, text=content))
+        turns.append(DialogTurn(role=role, text=content))
 
     last_user_index = next(
         (index for index in range(len(turns) - 1, -1, -1) if turns[index].role == "user"),

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from agents.config import Settings
 from agents.service import AgentService
+from agents.state import ClarificationRequest
 from rag.index.contracts import RetrievedChunk
 
 
@@ -32,7 +33,7 @@ class FakeRAG:
 def completion_responses() -> list[str]:
     return [
         (
-            '{"standalone_query":"налоги","in_scope":true,'
+            '{"standalone_query":"налоги","prompt_injection":false,'
             '"scope_reason":"ok","is_complex":false,'
             '"question_parts":[{"id":1,"text":"налоги","kind":"fact"}],'
             '"subqueries":[{"id":1,"text":"налоги","part_ids":[1],'
@@ -45,9 +46,8 @@ def completion_responses() -> list[str]:
         ),
         "Ответ по документу [doc_id: doc-1]",
         (
-            '{"verdict":"pass","grounded":true,"answers_question":true,'
-            '"citation_ok":true,"premise_ok":true,"failure_type":"none",'
-            '"missing_evidence":[],"fix_hint":"","reason":"ok"}'
+            '{"verdict":"pass","grounded":true,"citation_ok":true,'
+            '"core_answer_supported":true,"reason":"ok"}'
         ),
     ]
 
@@ -92,7 +92,8 @@ class AgentServiceTest(unittest.TestCase):
 
         self.assertIn("[Договор]", answer)
         self.assertIn("Ответ по документу", answer)
-        self.assertNotIn("Источники:", answer)
+        self.assertEqual(answer.count("Источники:"), 1)
+        self.assertIn("- Договор", answer)
         self.assertNotIn("doc_id", answer)
 
     def test_async_answer_returns_result(self) -> None:
@@ -118,6 +119,66 @@ class AgentServiceTest(unittest.TestCase):
             config={"recursion_limit": 30},
         )
         self.assertEqual(answer, "ok")
+
+    def test_missing_status_is_logged_as_refusal(self) -> None:
+        with patch.object(
+            self.service._graph,
+            "invoke",
+            return_value={"answer": "ok"},
+        ), self.assertLogs("agents.service", level="INFO") as logs:
+            result = asyncio.run(self.service.aanswer("налоги"))
+
+        self.assertEqual(result.status, "refused")
+        self.assertIn(
+            "отказ: этап=service, причина=нет статуса от графа",
+            "\n".join(logs.output),
+        )
+
+    def test_empty_answer_is_logged_as_refusal(self) -> None:
+        with patch.object(
+            self.service._graph,
+            "invoke",
+            return_value={"answer": "", "status": "answered"},
+        ), self.assertLogs("agents.service", level="INFO") as logs:
+            result = asyncio.run(self.service.aanswer("налоги"))
+
+        self.assertEqual(result.status, "refused")
+        self.assertIn(
+            "отказ: этап=service, причина=пустой ответ от графа",
+            "\n".join(logs.output),
+        )
+
+    def test_answered_result_drops_unneeded_clarification(self) -> None:
+        with patch.object(
+            self.service._graph,
+            "invoke",
+            return_value={
+                "answer": "ok",
+                "status": "answered",
+                "clarification": ClarificationRequest(),
+            },
+        ):
+            result = asyncio.run(self.service.aanswer("налоги"))
+
+        self.assertIsNone(result.clarification)
+
+    def test_clarification_result_keeps_request(self) -> None:
+        clarification = ClarificationRequest(
+            needed=True,
+            question="Какой договор?",
+        )
+        with patch.object(
+            self.service._graph,
+            "invoke",
+            return_value={
+                "answer": clarification.question,
+                "status": "clarification",
+                "clarification": clarification,
+            },
+        ):
+            result = asyncio.run(self.service.aanswer("налоги"))
+
+        self.assertIs(result.clarification, clarification)
 
     def test_empty_question_raises(self) -> None:
         with self.assertRaises(ValueError):

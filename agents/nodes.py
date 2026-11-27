@@ -16,10 +16,10 @@ from agents.clarification import (
     detect_context_ambiguity,
     last_assistant_asked_question,
 )
-from agents.citations import humanize_citations
+from agents.citations import has_unresolved_source_markers, humanize_citations
 from agents.config import Settings
 from agents.context import merge_contexts, normalize_chunk
-from agents.dialog import parse_dialog, queries_similar
+from agents.dialog import parse_dialog
 from agents.llm import (
     clarification_answer,
     fallback_grade,
@@ -27,12 +27,12 @@ from agents.llm import (
     generate_answer,
     grade_retrieval,
     no_data_answer,
-    out_of_scope_answer,
+    prompt_injection_answer,
     rewrite_subquery,
     understand_query,
     verify_answer,
 )
-from agents.state import AgentState, SubQuery, VerificationResult
+from agents.state import AgentState, ClarificationRequest, SubQuery, VerificationResult
 from agents.tokens import TokenUsage, sum_usage
 from rag.rag_pipeline import RAG
 
@@ -58,27 +58,17 @@ Node = Callable[[AgentState], dict[str, Any]]
 
 
 def _question(state: AgentState) -> str:
-    return (
-        state.get("standalone_query")
-        or state.get("last_user_question")
-        or state.get("query")
-        or ""
-    ).strip()
+    return (state.get("standalone_query") or state.get("query") or "").strip()
 
 
-def _has_searchable_anchor(question: str) -> bool:
-    """Проверить, есть ли в вопросе опора для пробного поиска."""
-    text = (question or "").strip()
-    if not text.endswith("?"):
-        return False
-    return bool(
-        re.search(
-            r"(?:ООО|ОАО|ЗАО|ИП)\s*[«\"']?[\wЁА-я-]+"
-            r"|«[^»]+»|"
-            r"(?:договор|контракт|соглашен\w*|склад|помещен\w*)",
-            text,
-            re.IGNORECASE,
-        )
+def _reason_text(text: str, fallback: str) -> str:
+    cleaned = " ".join((text or "").split())
+    return cleaned[:160] if cleaned else fallback
+
+
+def _log_refusal(stage: str, reason: str) -> None:
+    logger.info(
+        "отказ: этап=%s, причина=%s", stage, _reason_text(reason, "не указана")
     )
 
 
@@ -101,18 +91,17 @@ def _subqueries(state: AgentState) -> list[SubQuery]:
     question = _question(state)
     if not question:
         return []
-    return [SubQuery(id=1, text=question, part_ids=[1], kind="fact", required=True)]
+    return [SubQuery(id=1, text=question, kind="fact", required=True)]
 
 
 def make_parse_dialog_node() -> Node:
     """Создать узел детерминированного разбора истории диалога."""
 
     def parse_dialog_node(state: AgentState) -> dict[str, Any]:
-        question = (state.get("query") or "").strip()
+        question = state.get("query") or ""
         history, last_question = parse_dialog(question)
         return {
             "history": history,
-            "last_user_question": last_question,
             "query": last_question,
         }
 
@@ -123,11 +112,7 @@ def make_understand_node(settings: Settings) -> Node:
     """Создать узел анализа вопроса и декомпозиции."""
 
     def understand(state: AgentState) -> dict[str, Any]:
-        last_question = (
-            state.get("last_user_question")
-            or state.get("query")
-            or ""
-        ).strip()
+        last_question = (state.get("query") or "").strip()
         usage: list[TokenUsage] = []
         result = understand_query(
             state.get("history") or [],
@@ -141,46 +126,18 @@ def make_understand_node(settings: Settings) -> Node:
         if clarification.needed and last_assistant_asked_question(
             state.get("history") or []
         ):
-            clarification = clarification.model_copy(
-                update={"needed": False, "question": ""}
-            )
+            clarification = ClarificationRequest()
         step_increment = 1 if any(not item.skipped for item in usage) else 0
         return {
-            "query": last_question,
             "standalone_query": result.standalone_query,
-            "in_scope": result.in_scope,
+            "prompt_injection": result.prompt_injection,
             "clarification": clarification,
             "subqueries": subqueries,
-            "contexts": [],
-            "retrieval_attempts": 0,
-            "answer_attempts": 0,
             "total_steps": state.get("total_steps", 0) + step_increment,
             "used_tokens": _add_usage(state, usage),
         }
 
     return understand
-
-
-def _interleave_chunks(groups: list[list[Any]]) -> list[Any]:
-    """Смешать результаты запросов по рангам, сохраняя порядок выдачи."""
-    result: list[Any] = []
-    seen: set[str] = set()
-    max_len = max((len(group) for group in groups), default=0)
-    for rank in range(max_len):
-        for group in groups:
-            if rank >= len(group):
-                continue
-            chunk = group[rank]
-            key = (
-                getattr(chunk, "chunk_id", "")
-                or getattr(chunk, "doc_id", "")
-                or str(id(chunk))
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            result.append(chunk)
-    return result
 
 
 def make_retrieve_node(rag: RAG) -> Node:
@@ -191,22 +148,25 @@ def make_retrieve_node(rag: RAG) -> Node:
         previous_contexts = list(state.get("contexts") or [])
         per_subquery: list[list[Any]] = []
         updated_subqueries: list[SubQuery] = []
+        searched_any = False
 
         for subquery in subqueries:
-            new_groups: list[list[Any]] = []
+            new_chunks: list[Any] = []
             tried_queries = list(subquery.tried_queries)
             attempts = subquery.attempts
             query = (subquery.text or "").strip()
             if query and query not in tried_queries:
                 search_failed = False
                 try:
-                    chunks = rag.search_chunks(query)
+                    searched_any = True
+                    chunks = list(rag.search_chunks(query) or [])
                 except Exception as exc:
                     logger.warning(
                         "RAG поиск упал для подзапроса %s: %s: %s",
                         subquery.id,
                         type(exc).__name__,
                         exc,
+                        exc_info=True,
                     )
                     chunks = []
                     search_failed = True
@@ -215,14 +175,10 @@ def make_retrieve_node(rag: RAG) -> Node:
                     "RAG поиск: подзапрос=%s, запрос=%r, найдено=%s, chunk_ids=%s",
                     subquery.id,
                     query,
-                    len(chunks or []),
-                    [
-                        getattr(chunk, "chunk_id", "")
-                        for chunk in (chunks or [])
-                    ],
+                    len(chunks),
+                    [getattr(chunk, "chunk_id", "") for chunk in chunks],
                 )
-                query_chunks: list[Any] = []
-                for chunk in chunks or []:
+                for chunk in chunks:
                     normalized = normalize_chunk(chunk, subquery.id)
                     if normalized is None:
                         logger.debug(
@@ -231,9 +187,7 @@ def make_retrieve_node(rag: RAG) -> Node:
                             getattr(chunk, "chunk_id", None),
                         )
                         continue
-                    query_chunks.append(normalized)
-                if query_chunks:
-                    new_groups.append(query_chunks)
+                    new_chunks.append(normalized)
                 if not search_failed:
                     tried_queries.append(query)
                     attempts += 1
@@ -243,7 +197,7 @@ def make_retrieve_node(rag: RAG) -> Node:
                 for chunk in previous_contexts
                 if subquery.id in chunk.subquery_ids
             ]
-            per_subquery.append(_interleave_chunks([old_chunks, *new_groups]))
+            per_subquery.append(new_chunks + old_chunks)
             updated_subqueries.append(
                 subquery.model_copy(
                     update={"tried_queries": tried_queries, "attempts": attempts}
@@ -266,10 +220,9 @@ def make_retrieve_node(rag: RAG) -> Node:
 
         return {
             "subqueries": updated_subqueries,
-            # RAG/reranker уже определили состав и порядок выдачи. Агент
-            # только дедуплицирует одинаковые chunk_id и ничего не отбрасывает.
             "contexts": merged_contexts,
-            "retrieval_attempts": state.get("retrieval_attempts", 0) + 1,
+            "retrieval_attempts": state.get("retrieval_attempts", 0)
+            + (1 if searched_any else 0),
         }
 
     return retrieve
@@ -294,7 +247,7 @@ def make_grade_node(settings: Settings) -> Node:
                 usage_sink=usage,
                 budget_remaining=_budget_remaining(state, settings),
             )
-            step_increment = 1
+            step_increment = 1 if any(not item.skipped for item in usage) else 0
         else:
             result = fallback_grade(subqueries, contexts)
             step_increment = 0
@@ -347,7 +300,6 @@ def make_rewrite_node(settings: Settings) -> Node:
 
     def rewrite(state: AgentState) -> dict[str, Any]:
         question = _question(state)
-        verification = state.get("verification")
         subqueries = [
             subquery.model_copy(deep=True)
             for subquery in _subqueries(state)
@@ -357,31 +309,6 @@ def make_rewrite_node(settings: Settings) -> Node:
             for subquery in subqueries
             if subquery.coverage == "none" or subquery.coverage is None
         }
-
-        if verification is not None and verification.missing_evidence:
-            next_id = max((subquery.id for subquery in subqueries), default=0) + 1
-            for evidence in verification.missing_evidence:
-                evidence = (evidence or "").strip()
-                if not evidence:
-                    continue
-                if len(subqueries) >= settings.max_subqueries:
-                    break
-                if any(
-                    queries_similar(evidence, subquery.text)
-                    for subquery in subqueries
-                ):
-                    continue
-                subqueries.append(
-                    SubQuery(
-                        id=next_id,
-                        text=evidence,
-                        part_ids=[],
-                        kind="fact",
-                        required=True,
-                    )
-                )
-                target_ids.add(next_id)
-                next_id += 1
 
         available = settings.max_total_llm_calls - state.get("total_steps", 0)
         rewrite_limit = min(available, settings.max_rewrite_subqueries_per_round)
@@ -399,8 +326,6 @@ def make_rewrite_node(settings: Settings) -> Node:
                 continue
 
             reason = "; ".join(subquery.missing_aspects)
-            if not reason and verification is not None:
-                reason = verification.fix_hint or verification.reason
             if not reason and subquery.coverage == "none":
                 reason = (
                     "Нет релевантных чанков с ответом на подзапрос. "
@@ -410,6 +335,7 @@ def make_rewrite_node(settings: Settings) -> Node:
                 reason = "Текущий контекст не покрывает подзапрос."
 
             tried_queries = list(subquery.tried_queries)
+            usage_before = len(usage)
             new_text = rewrite_subquery(
                 question,
                 subquery,
@@ -424,7 +350,8 @@ def make_rewrite_node(settings: Settings) -> Node:
                     - sum_usage(usage),
                 ),
             )
-            rewrite_calls += 1
+            if any(not item.skipped for item in usage[usage_before:]):
+                rewrite_calls += 1
             new_text = (new_text or "").strip() or subquery.text
 
             old_text = (subquery.text or "").strip()
@@ -437,7 +364,11 @@ def make_rewrite_node(settings: Settings) -> Node:
                         update={
                             "text": new_text,
                             "coverage": None,
+                            "evidence_type": None,
                             "missing_aspects": [],
+                            "missing_required_aspects": [],
+                            "missing_optional_details": [],
+                            "unsupported_user_assumptions": [],
                             "tried_queries": tried_queries,
                         }
                     )
@@ -454,7 +385,7 @@ def make_rewrite_node(settings: Settings) -> Node:
 
         return {
             "subqueries": updated,
-            "contexts": list(state.get("contexts") or []),
+            "missing_required_aspects": [],
             "total_steps": state.get("total_steps", 0) + rewrite_calls,
             "used_tokens": _add_usage(state, usage),
         }
@@ -486,10 +417,11 @@ def make_generate_node(settings: Settings) -> Node:
             usage_sink=usage,
             budget_remaining=_budget_remaining(state, settings),
         )
+        step_increment = 1 if any(not item.skipped for item in usage) else 0
         return {
             "answer_draft": answer,
             "answer_attempts": answer_attempts,
-            "total_steps": state.get("total_steps", 0) + 1,
+            "total_steps": state.get("total_steps", 0) + step_increment,
             "used_tokens": _add_usage(state, usage),
         }
 
@@ -505,30 +437,19 @@ def make_verify_node(settings: Settings) -> Node:
         contexts = list(state.get("contexts") or [])
 
         if not draft:
-            return {
-                "verification": VerificationResult(
-                    verdict="refuse",
-                    grounded=False,
-                    answers_question=False,
-                    citation_ok=False,
-                    failure_type="policy",
-                    reason="Пустой черновик ответа.",
-                )
-            }
+            result = VerificationResult(
+                verdict="refuse",
+                grounded=False,
+                citation_ok=False,
+                core_answer_supported=False,
+                reason="Пустой черновик ответа.",
+            )
+            _log_refusal("verify", result.reason)
+            return {"verification": result}
 
         total_steps = state.get("total_steps", 0)
         usage: list[TokenUsage] = []
-        if not contexts:
-            result = verify_answer(
-                question,
-                draft,
-                contexts,
-                settings=settings,
-                usage_sink=usage,
-                budget_remaining=_budget_remaining(state, settings),
-            )
-            step_increment = 0
-        elif total_steps >= settings.max_total_llm_calls:
+        if total_steps >= settings.max_total_llm_calls:
             result = fallback_verification(draft, contexts)
             step_increment = 0
         else:
@@ -540,7 +461,10 @@ def make_verify_node(settings: Settings) -> Node:
                 usage_sink=usage,
                 budget_remaining=_budget_remaining(state, settings),
             )
-            step_increment = 1
+            step_increment = 1 if any(not item.skipped for item in usage) else 0
+
+        if result.verdict == "refuse":
+            _log_refusal("verify", result.reason)
 
         return {
             "verification": result,
@@ -572,40 +496,60 @@ def make_finalize_node() -> Node:
         coverage = state.get("coverage") or "none"
         verification = state.get("verification")
         draft = (state.get("answer_draft") or "").strip()
+        refusal_stage = "-"
+        refusal_reason = "-"
 
-        if not state.get("in_scope", True):
-            answer = out_of_scope_answer()
+        if state.get("prompt_injection", False):
+            answer = prompt_injection_answer()
             status = "refused"
-        elif (
-            verification is not None
-            and verification.verdict == "refuse"
-            and not verification.core_answer_supported
-        ):
+            refusal_stage, refusal_reason = "refuse", "prompt injection"
+        elif verification is not None and verification.verdict == "refuse":
             answer = no_data_answer(question)
             status = "refused"
+            refusal_stage, refusal_reason = "verify", verification.reason
         elif not draft:
             answer = no_data_answer(question)
             status = "refused"
+            refusal_stage, refusal_reason = "finalize", "пустой черновик"
         else:
             answer = draft
-            status = "answered"
-            if (
-                coverage == "partial"
-                or (
-                    verification is not None
-                    and (
-                        verification.verdict != "pass"
-                        or verification.optional_details_missing
-                    )
-                )
-            ):
-                status = "partial"
+            status = "partial" if coverage == "partial" else "answered"
 
         if status in {"answered", "partial"}:
-            answer, _ = humanize_citations(
+            answer = re.split(
+                r"(?im)^\s*Источники\s*:",
                 answer,
-                list(state.get("contexts") or []),
-            )
+                maxsplit=1,
+            )[0].rstrip()
+            if not answer:
+                answer = no_data_answer(question)
+                status = "refused"
+                refusal_stage, refusal_reason = (
+                    "finalize",
+                    "пусто после среза Источников",
+                )
+            else:
+                answer, refs = humanize_citations(
+                    answer,
+                    list(state.get("contexts") or []),
+                )
+                if has_unresolved_source_markers(answer):
+                    answer = no_data_answer(question)
+                    status = "refused"
+                    refusal_stage, refusal_reason = (
+                        "finalize",
+                        "технические метки источника",
+                    )
+                elif refs:
+                    sources = "\n".join(f"- {ref.label}" for ref in refs)
+                    answer = f"{answer}\n\nИсточники:\n{sources}"
+                else:
+                    answer = no_data_answer(question)
+                    status = "refused"
+                    refusal_stage, refusal_reason = "finalize", "нет валидных ссылок"
+
+        if status == "refused":
+            _log_refusal(refusal_stage, refusal_reason)
 
         logger.info(
             "Итог по вопросу: status=%s, LLM-вызовов=%s, токенов≈%s",
@@ -622,10 +566,11 @@ def make_finalize_node() -> Node:
 
 
 def make_refuse_node() -> Node:
-    """Создать узел отказа для вопросов вне тематики."""
+    """Создать узел отказа для попыток prompt injection."""
 
     def refuse(state: AgentState) -> dict[str, Any]:
-        answer = out_of_scope_answer()
+        answer = prompt_injection_answer()
+        _log_refusal("refuse", "prompt injection")
         return {
             "answer": answer,
             "status": "refused",
@@ -636,15 +581,8 @@ def make_refuse_node() -> Node:
 
 def route_after_understand(state: AgentState) -> str:
     """Маршрут после анализа вопроса."""
-    if not state.get("in_scope", True):
+    if state.get("prompt_injection", False):
         return "refuse"
-    clarification = state.get("clarification")
-    if (
-        clarification is not None
-        and clarification.needed
-        and not _has_searchable_anchor(_question(state))
-    ):
-        return "clarify"
     return "retrieve"
 
 
@@ -696,6 +634,7 @@ def route_after_verify(state: AgentState, settings: Settings) -> str:
     verification = state.get("verification")
     if (
         verification is not None
+        and verification.verdict == "refuse"
         and not verification.core_answer_supported
         and state.get("contexts")
         and state.get("answer_attempts", 0) < settings.max_answer_attempts

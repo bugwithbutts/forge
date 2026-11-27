@@ -17,7 +17,6 @@ __all__ = [
     "ClarificationRequest",
     "ContextChunk",
     "DialogTurn",
-    "QuestionPart",
     "RetrievalGradeResult",
     "SubQuery",
     "SubqueryGrade",
@@ -27,15 +26,7 @@ __all__ = [
 
 Coverage = Literal["full", "partial", "none"]
 EvidenceType = Literal["direct", "contradiction", "related", "none"]
-Verdict = Literal["pass", "revise_answer", "re_retrieve", "refuse"]
-FailureType = Literal[
-    "none",
-    "retrieval",
-    "generation",
-    "citation",
-    "premise",
-    "policy",
-]
+Verdict = Literal["pass", "refuse"]
 
 
 class DialogTurn(BaseModel):
@@ -45,20 +36,11 @@ class DialogTurn(BaseModel):
     text: str = ""
 
 
-class QuestionPart(BaseModel):
-    """Смысловая часть вопроса пользователя."""
-
-    id: int = 1
-    text: str = ""
-    kind: str = "fact"
-
-
 class SubQuery(BaseModel):
     """Поисковый подзапрос, порождённый декомпозицией вопроса."""
 
     id: int = 1
     text: str = ""
-    part_ids: list[int] = Field(default_factory=list)
     kind: str = "fact"
     required: bool = True
     coverage: Coverage | None = None
@@ -97,10 +79,7 @@ class UnderstandResult(BaseModel):
     """Результат анализа вопроса: standalone-запрос и декомпозиция."""
 
     standalone_query: str = ""
-    in_scope: bool = True
-    scope_reason: str = ""
-    is_complex: bool = False
-    question_parts: list[QuestionPart] = Field(default_factory=list)
+    prompt_injection: bool = False
     subqueries: list[SubQuery] = Field(default_factory=list)
     clarification: ClarificationRequest = Field(default_factory=ClarificationRequest)
 
@@ -115,7 +94,6 @@ class SubqueryGrade(BaseModel):
     missing_required_aspects: list[str] = Field(default_factory=list)
     missing_optional_details: list[str] = Field(default_factory=list)
     unsupported_user_assumptions: list[str] = Field(default_factory=list)
-    reason: str = ""
 
 
 class RetrievalGradeResult(BaseModel):
@@ -124,10 +102,7 @@ class RetrievalGradeResult(BaseModel):
     subqueries: list[SubqueryGrade] = Field(default_factory=list)
     overall: Coverage = "none"
     evidence_type: EvidenceType = "none"
-    missing_aspects: list[str] = Field(default_factory=list)
     missing_required_aspects: list[str] = Field(default_factory=list)
-    missing_optional_details: list[str] = Field(default_factory=list)
-    unsupported_user_assumptions: list[str] = Field(default_factory=list)
 
 
 class VerificationResult(BaseModel):
@@ -135,16 +110,8 @@ class VerificationResult(BaseModel):
 
     verdict: Verdict = "pass"
     grounded: bool = True
-    answers_question: bool = True
     citation_ok: bool = True
-    premise_ok: bool = True
     core_answer_supported: bool = True
-    core_answer_relevant: bool = True
-    premise_corrected: bool = True
-    optional_details_missing: list[str] = Field(default_factory=list)
-    failure_type: FailureType = "none"
-    missing_evidence: list[str] = Field(default_factory=list)
-    fix_hint: str = ""
     reason: str = ""
 
 
@@ -158,9 +125,8 @@ class AgentState(TypedDict, total=False):
 
     query: str
     history: list[DialogTurn]
-    last_user_question: str
     standalone_query: str
-    in_scope: bool
+    prompt_injection: bool
     clarification: ClarificationRequest | None
     subqueries: list[SubQuery]
     contexts: list[ContextChunk]

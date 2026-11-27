@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents.logging_setup import setup_logging
+from agents.logging_setup import question_context, setup_logging
 
 
 def _reset_agents_logger() -> None:
@@ -41,6 +41,24 @@ class SetupLoggingTest(unittest.TestCase):
         self.assertIn("=== Запуск:", content)
         self.assertIn("Логи этого запуска", content)
         self.assertIn("сообщение из теста", content)
+
+    def test_question_id_is_written_to_each_log_line(self) -> None:
+        env = {"LLM_LOG_FILE": str(self.log_path), "LOG_LEVEL": "INFO"}
+        with patch.dict(os.environ, env):
+            setup_logging()
+
+        logger = logging.getLogger("agents.demo")
+        with question_context("q42"):
+            logger.info("сообщение вопроса")
+        logger.info("сообщение вне вопроса")
+        with question_context() as generated:
+            logger.info("сообщение с автoid")
+
+        content = self.log_path.read_text(encoding="utf-8")
+        self.assertIn("question_id=q42 agents.demo: сообщение вопроса", content)
+        self.assertIn("question_id=- agents.demo: сообщение вне вопроса", content)
+        self.assertEqual(len(generated), 8)
+        self.assertIn(f"question_id={generated} agents.demo: сообщение с автoid", content)
 
     def test_default_unset_creates_file_in_logs_dir(self) -> None:
         env = {"LLM_LOG_FILE": "", "LOG_LEVEL": "INFO"}
