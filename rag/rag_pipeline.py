@@ -7,7 +7,6 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 from rag.retrieve import build_retrievers
-from script.embeddings import embeddings
 from rag.config import RAGConfig
 from rag.chunker import Chunker
 from rag.index.contracts import RetrievedChunk

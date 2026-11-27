@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from script.embeddings import rerank
+from rag.provider_api import rerank
 
 if TYPE_CHECKING:
     from rag.config import RAGConfig

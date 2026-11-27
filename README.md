@@ -1,108 +1,92 @@
-# Ассистент — чат-бот
+# Ассистент
 
-Браузерный чат по внутренней базе знаний: вопрос уходит в FastAPI, ответ
-приходит потоком SSE и печатается по мере поступления. Диалог помнит контекст
-внутри вкладки, переживает F5 и удаляется вместе с вкладкой.
+Чат по внутренней базе знаний. Вопрос идёт в FastAPI, ответ возвращается потоком SSE. Поиск гибридный: BM25 по тексту + pgvector по сохранённым векторам, затем реранкер. Генерация ответа — через удалённый LLM. Локальных моделей и GPU нет.
 
-## Быстрый старт
+## Запуск
 
-Нужен Docker Compose. Перед запуском заполните `.env`: `POSTGRES_PASSWORD`
-и настройки чат-модели `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`.
+Нужны Docker и Compose v2. Заполните `.env` рядом с `docker-compose.yml`:
 
-Из корня репозитория запустите одну команду:
+- `POSTGRES_PASSWORD` — обязателен;
+- `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` — чат-модель;
+- `EMB_MODEL`, `RERANKER_MODEL` — модели эмбеддингов и реранкера;
+- ключи для них задаются отдельно (`EMBEDDER_API_KEY`, `RERANKER_API_KEY`), иначе берётся `LLM_API_KEY`.
 
 ```bash
 docker compose up -d --build
-```
-
-Backend дождётся PostgreSQL, создаст расширение `vector` и таблицу `chunks`.
-Если таблица пустая, `database.bootstrap` вычислит эмбеддинги и загрузит
-`dataset/result_chunks.csv`. Если данные уже есть, в логах появится
-«импорт пропущен». Приложение всегда читает корпус из PostgreSQL: BM25
-строится из текстов в БД, а pgvector сравнивает сохранённые векторы с вектором запроса.
-
-Первый запуск занимает больше времени из-за сборки образа и импорта.
-Импорт выполняется одной транзакцией: при ошибке записи откатываются,
-и следующий запуск может повторить загрузку. Одновременные старты backend
-согласуются блокировкой PostgreSQL, чтобы не импортировать корпус дважды.
-При ошибке инициализации API не запускается; причина видна в логах:
-
-```bash
 docker compose logs -f backend
 ```
 
-Том `postgres_data` сохраняет данные при обычном `docker compose down`,
-повторном запуске и пересборке. `docker compose down -v` удаляет том с данными.
-Изменения CSV не применяются к заполненной таблице автоматически.
-
-- чат — http://localhost:8080
-- API — http://localhost:8000/api/health
-- документация — http://localhost:8000/docs
-
-Значения `LLM_*` Compose берёт из `.env` рядом с `docker-compose.yml`.
-Backend сначала ищет модель в смонтированном `./models`, затем в `/opt/models`
-внутри образа. Копия в образе скачивается на отдельном этапе сборки.
-Docker может использовать кэш этого этапа при изменении зависимостей Python.
+- чат: http://localhost:8080
+- API: http://localhost:8000/api/health
+- документация: http://localhost:8000/docs
 
 Проверка готовности:
 
 ```bash
-curl http://localhost:8080/api/health
+curl http://localhost:8000/api/health
 # {"status":"ok","agent":true}
 ```
 
-Эмбеддинги считаются локально (`models/multilingual-e5-small`), поэтому
-embedding-эндпоинт и его ключ не нужны — только чат-модель.
+Пока индекс строится, `/api/chat` ждёт готовности до 240 с, а nginx отдаёт JSON с `Retry-After` вместо HTML-ошибки.
 
-## Что умеет
+## База знаний
 
-- потоковый ответ (`meta` → `token*` → `done`), остановка генерации, копирование;
-- отдельный диалог на каждую вкладку: `conversation_id` в `sessionStorage`;
-- восстановление истории после перезагрузки страницы;
-- удаление диалога при закрытии вкладки (beacon + 15-секундная задержка);
-- очистка диалога кнопкой «Очистить» (удаляет историю на сервере и выдаёт новый id);
-- локальные эмбеддинги без внешнего embedding-эндпоинта.
+При старте `python -m database.bootstrap` (вызывается из `backend/docker-entrypoint.sh`):
 
-## Архитектура
+1. создаёт расширение `vector` и таблицу `chunks`;
+2. если таблица пуста — читает `dataset/merged.csv` и загружает чанки через embedding API одной транзакцией;
+3. если чанки уже есть — импорт пропускается;
+4. если размерность сохранённых векторов не совпадает с `EMBEDDING_DIM` — таблица удаляется и создаётся заново.
+
+Одновременные старты сериализуются блокировкой PostgreSQL. Старт с заполненной БД занимает несколько секунд и не делает вызовов embedding API.
+
+Размерность задаётся в `database/create_tables.py` (`EMBEDDING_DIM = 4096`, модель `Qwen/Qwen3-Embedding-8B`). Смена модели требует изменения обоих значений: `EMB_MODEL` и `EMBEDDING_DIM`. У провайдера доступны `Qwen/Qwen3-Embedding-0.6B` (1024), `4B` (2560), `8B` (4096), `RERANKER_MODEL=Qwen/Qwen3-Reranker-8B`.
+
+Чтобы применить изменения CSV к заполненной таблице, очистите `chunks` и перезапустите backend — bootstrap импортирует корпус заново. Это платные вызовы embedding API (сейчас 542 чанка, батчами по 32).
+
+Формат CSV: обязательные колонки `chunk`, `metadata`, `title`; необязательная `head` попадает в `metadata.head_doc`. Том `postgres_data` переживает `docker compose down`; `docker compose down -v` удаляет данные.
+
+## Устройство
 
 ```
-assistant-rag/
-├── frontend/                 # React + TypeScript + Vite
-│   ├── src/App.tsx           # интерфейс и состояние чата
-│   ├── src/api.ts            # SSE, история, id вкладки
-│   ├── Dockerfile            # сборка и раздача через nginx
-│   └── nginx.conf            # прокси /api → backend без буферизации
-├── backend/                  # FastAPI: HTTP-слой и память диалогов
-│   ├── main.py               # /api/chat, /api/conversations/*, warm_up()
-│   ├── test_main.py          # pytest: поток и история
-│   └── Dockerfile
-├── rag/                      # поиск: BM25, FAISS, гибрид, реранкер
-├── agents/                   # LangGraph-агент: разбор диалога, генерация
-├── models/multilingual-e5-small # локальная модель эмбеддингов
-├── dataset/result_chunks.csv # готовый корпус чанков (680 строк, 21 документ)
-├── docker-compose.yml
-└── .env.example              # только имена переменных, без значений
+frontend/   React + Vite, nginx; проксирует /api на backend без буферизации SSE
+backend/    FastAPI: /api/chat, история диалогов в памяти процесса, SSE, warm_up()
+agents/     LangGraph-агент, разбор реплик диалога, вызовы LLM
+rag/        RAGConfig, RAG: BM25, pgvector, hybrid, реранкер;
+            provider_api.py — вызовы embeddings/rerank API
+database/   подключение, схема, импорт CSV, bootstrap
+script/     no_llm_solution.py, local_solution.py, txt_to_csv.py, rag_review.py
+dataset/    merged.csv (542 чанка), questions.csv, result_chunks.csv
+to_resolve/question/  JSON с ответами, которые агент не смог дать
 ```
 
-Поток запроса:
+История живёт в памяти одного процесса: при рестарте теряется, несколько воркеров uvicorn не поддерживаются. Лимиты — 8 реплик и 6000 символов.
 
-1. фронтенд отправляет только новое сообщение и `conversation_id`;
-2. бэкенд достаёт историю из памяти процесса, обрезает её (8 реплик / 6000
-   символов) и склеивает в строку с метками `Пользователь:` / `Ассистент:`;
-3. агент детерминированно разбирает строку (`agents/dialog.py`), ищет чанки
-   в RAG и генерирует ответ;
-4. бэкенд сохраняет ответ в историю и отдаёт его потоком SSE.
+Отказы (`status == "refused"`) сохраняются в `to_resolve/question/`: `answer` и последние 10 реплик.
+
+## Скрипты
+
+Запуск из корня репозитория. Для локального запуска нужен PostgreSQL с pgvector; переменные БД должны быть выставлены до старта процесса. Compose подставляет `POSTGRES_HOST=postgres`, локально используйте `127.0.0.1`, `POSTGRES_USER=rag`, `POSTGRES_DB=legal_assistant`.
+
+```bash
+python script/no_llm_solution.py   # только поиск: чанки в submission.csv, без LLM
+python script/local_solution.py    # поиск + агент с LLM, ответы в submission.csv
+python script/txt_to_csv.py file.txt [out.csv]        # чанкование TXT
+python script/txt_to_csv.py folder/ [out/] [--merge]   # пакетно
+```
+
+Оба solution-скрипта строят индекс из PostgreSQL через `rag.build_from_database()`, а не из CSV.
 
 ## API
 
 | Метод | Путь | Назначение |
 | --- | --- | --- |
 | `GET` | `/` | описание сервиса |
-| `GET` | `/api/health` | статус, режим поиска, число диалогов |
-| `POST` | `/api/chat` | поток SSE: `meta` → `token*` → `done` |
+| `GET` | `/api/health` | `{"status":"ok","agent":true}` |
+| `POST` | `/api/chat` | SSE: `meta` → `token*` → `done` |
 | `GET` | `/api/conversations/{id}` | история диалога |
 | `DELETE` | `/api/conversations/{id}` | удалить диалог |
-| `POST` | `/api/conversations/{id}/close` | сигнал «вкладка закрылась» |
+| `POST` | `/api/conversations/{id}/close` | вкладка закрылась |
 
 ```bash
 curl -N http://localhost:8080/api/chat \
@@ -110,72 +94,25 @@ curl -N http://localhost:8080/api/chat \
   -d '{"query":"Какая арендная плата по договору аренды?","conversation_id":"tab-1"}'
 ```
 
-Подробнее о событиях и жизненном цикле диалога — `backend/README.md`.
+Подробности про SSE и жизненный цикл диалога — `backend/README.md`.
 
-## Переменные окружения
-
-Шаблон — `.env.example` (только имена). Локальный `.env` в корне:
-
-```env
-LLM_BASE_URL=https://api.siliconflow.com/v1
-LLM_API_KEY=...
-LLM_MODEL=deepseek-ai/DeepSeek-V3
-```
-
-- `LLM_*` (или `OPENAI_*`) — чат-модель;
-- эмбеддинги локальные и настраиваются в `backend/main.py`;
-- остальные лимиты (`HISTORY_LIMIT`, `MAX_*`) необязательны, значения по
-  умолчанию заданы в коде.
-
-`.env` не коммитится и не попадает в образ. На стенде значения подставляет
-платформа; переменные окружения имеют приоритет над `.env`.
-
-## Локальная разработка
-
-Бэкенд:
+## Локальная разработка и тесты
 
 ```bash
-python -m venv .venv
-.venv\Scripts\activate           # Windows, или source .venv/bin/activate
-pip install -r backend/requirements-dev.txt
-cd backend
-uvicorn main:app --reload --port 8000
+pip install -r backend/requirements.txt
+python -m database.bootstrap
+uvicorn backend.main:app --reload --port 8000     # из корня проекта
+
+cd frontend && npm install && npm run dev         # http://localhost:5173
+
+python -m pytest backend/test_main.py -q
+python -m unittest database.test_bootstrap -v
 ```
 
-Фронтенд (Node.js 18+):
+Тесты backend подменяют агента заглушкой: проверяют SSE, историю и закрытие вкладки. Тест bootstrap требует доступной БД с pgvector.
 
-```bash
-cd frontend
-npm install
-npm run dev                      # http://localhost:5173, /api проксируется на :8000
-```
+## Минимум ресурсов
 
-## Тесты
+1–2 vCPU, 2 ГБ RAM, 20 ГБ диска; GPU не нужен. Текущий стек потребляет около 300 МБ памяти, образы — около 1,5 ГБ. При сборке образов на сервере закладывайте 30+ ГБ: build-кэш быстро растёт.
 
-```bash
-cd backend
-pip install -r requirements-dev.txt
-pytest -q
-```
-
-Тесты не поднимают реальный RAG: агент подменяется заглушкой, проверяются
-поток SSE, накопление и изоляция истории, восстановление после перезагрузки,
-закрытие вкладки и вырезание `Источники:`.
-
-## Docker: детали
-
-```bash
-docker compose up -d --build     # собрать, подготовить БД и запустить
-docker compose logs -f backend   # логи RAG и агента
-docker compose down              # остановить
-```
-
-
-Логи приложения отключены. Healthcheck backend в Compose опрашивает
-`/api/health` каждые 10 секунд и проверяет `status: ok`. Frontend ждёт
-готовности backend. Для ожидания всех сервисов в терминале добавьте `--wait`.
-
-
-## Стек
-
-React · TypeScript · Vite · FastAPI · LangGraph · BM25 + FAISS · SSE · Docker · nginx
+Стек: React · TypeScript · FastAPI · LangGraph · PostgreSQL + pgvector · BM25 · SSE · Docker · nginx.

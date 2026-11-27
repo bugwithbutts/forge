@@ -11,7 +11,6 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from xml.etree import ElementTree as ET
-from rag.index.contracts import RetrievedChunk
 import httpx
 
 def env(name: str, default: str = "") -> str:
