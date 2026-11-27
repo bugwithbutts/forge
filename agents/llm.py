@@ -116,14 +116,6 @@ def ensure_llm_configured(settings: Settings) -> None:
         )
 
 
-def _effective_max_tokens(settings: Settings, max_tokens: int | None) -> int | None:
-    if max_tokens is None:
-        return settings.llm_max_tokens
-    if settings.llm_max_tokens is None:
-        return max_tokens
-    return min(max_tokens, settings.llm_max_tokens)
-
-
 def _build_llm(
     settings: Settings,
     *,
@@ -139,9 +131,8 @@ def _build_llm(
         "timeout": _LLM_TIMEOUT_SECONDS,
         "max_retries": _LLM_MAX_RETRIES,
     }
-    tokens = _effective_max_tokens(settings, max_tokens)
-    if tokens is not None:
-        kwargs["max_tokens"] = tokens
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
     return ChatOpenAI(**kwargs)
 
 
@@ -167,7 +158,7 @@ def _chat_completion(
     ensure_llm_configured(settings)
 
     estimated_input = estimate_messages_tokens(messages)
-    output_reserve = _effective_max_tokens(settings, max_tokens) or 0
+    output_reserve = max_tokens or 0
     if (
         budget_remaining is not None
         and estimated_input + output_reserve > budget_remaining

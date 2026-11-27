@@ -140,7 +140,7 @@ def make_understand_node(settings: Settings) -> Node:
     return understand
 
 
-def make_retrieve_node(rag: RAG) -> Node:
+def make_retrieve_node(rag: RAG, settings: Settings) -> Node:
     """Создать узел поиска в RAG по всем подзапросам."""
 
     def retrieve(state: AgentState) -> dict[str, Any]:
@@ -197,7 +197,9 @@ def make_retrieve_node(rag: RAG) -> Node:
                 for chunk in previous_contexts
                 if subquery.id in chunk.subquery_ids
             ]
-            per_subquery.append(new_chunks + old_chunks)
+            per_subquery.append(
+                (new_chunks + old_chunks)[: settings.max_chunks_per_subquery]
+            )
             updated_subqueries.append(
                 subquery.model_copy(
                     update={"tried_queries": tried_queries, "attempts": attempts}
@@ -632,6 +634,8 @@ def route_after_grade(state: AgentState, settings: Settings) -> str:
 def route_after_verify(state: AgentState, settings: Settings) -> str:
     """Повторить генерацию, если основной ответ не подтверждён."""
     verification = state.get("verification")
+    if state.get("used_tokens", 0) >= settings.max_total_tokens_soft:
+        return "finalize"
     if (
         verification is not None
         and verification.verdict == "refuse"

@@ -127,7 +127,7 @@ class RetrieveNodeTest(unittest.TestCase):
             "retrieval_attempts": 0,
         }
 
-        result = make_retrieve_node(rag)(state)
+        result = make_retrieve_node(rag, Settings())(state)
 
         self.assertEqual(rag.calls, ["налоги"])
         self.assertEqual(result["subqueries"][0].attempts, 1)
@@ -144,7 +144,7 @@ class RetrieveNodeTest(unittest.TestCase):
             "retrieval_attempts": 1,
         }
 
-        result = make_retrieve_node(rag)(state)
+        result = make_retrieve_node(rag, Settings())(state)
 
         self.assertEqual(rag.calls, [])
         self.assertEqual(result["subqueries"][0].attempts, 1)
@@ -177,7 +177,7 @@ class RetrieveNodeTest(unittest.TestCase):
             "contexts": [],
             "retrieval_attempts": 0,
         }
-        node = make_retrieve_node(rag)
+        node = make_retrieve_node(rag, Settings())
 
         with self.assertLogs("agents.nodes", level="WARNING"):
             first = node(state)
@@ -212,7 +212,7 @@ class RetrieveNodeTest(unittest.TestCase):
             "retrieval_attempts": 1,
         }
 
-        result = make_retrieve_node(rag)(state)
+        result = make_retrieve_node(rag, Settings())(state)
 
         self.assertEqual(rag.calls, [])
         self.assertEqual(
@@ -234,7 +234,7 @@ class RetrieveNodeTest(unittest.TestCase):
             "retrieval_attempts": 1,
         }
 
-        result = make_retrieve_node(rag)(state)
+        result = make_retrieve_node(rag, Settings())(state)
 
         self.assertEqual(rag.calls, ["налоги"])
         self.assertEqual(
@@ -242,6 +242,31 @@ class RetrieveNodeTest(unittest.TestCase):
             ["alfa-1", "trading-1", "old-1"],
         )
         self.assertEqual(result["retrieval_attempts"], 2)
+
+    def test_limits_chunks_per_subquery(self) -> None:
+        rag = TwoContractRAG()
+        old_chunks = [
+            ContextChunk(
+                doc_id="doc-1",
+                chunk_id=f"old-{index}",
+                text=f"Старый текст {index}.",
+                subquery_ids=[1],
+            )
+            for index in range(4)
+        ]
+        state = {
+            "subqueries": [SubQuery(id=1, text="налоги")],
+            "contexts": old_chunks,
+            "retrieval_attempts": 1,
+        }
+        settings = Settings(max_chunks_per_subquery=2)
+
+        result = make_retrieve_node(rag, settings)(state)
+
+        self.assertEqual(
+            [chunk.chunk_id for chunk in result["contexts"]],
+            ["alfa-1", "trading-1"],
+        )
 
 
 class GenerateNodeTest(unittest.TestCase):
@@ -388,6 +413,21 @@ class RouteAfterVerifyTest(unittest.TestCase):
             "contexts": [ContextChunk(doc_id="doc-1", chunk_id="chunk-1")],
             "answer_attempts": 1,
             "total_steps": 1,
+        }
+
+        self.assertEqual(route_after_verify(state, settings), "finalize")
+
+    def test_soft_budget_stops_retry(self) -> None:
+        settings = replace(self.settings, max_total_tokens_soft=10)
+        state = {
+            "verification": VerificationResult(
+                verdict="refuse",
+                core_answer_supported=False,
+            ),
+            "contexts": [ContextChunk(doc_id="doc-1", chunk_id="chunk-1")],
+            "answer_attempts": 1,
+            "total_steps": 1,
+            "used_tokens": 10,
         }
 
         self.assertEqual(route_after_verify(state, settings), "finalize")
