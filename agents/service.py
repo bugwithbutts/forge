@@ -78,9 +78,13 @@ class AgentService:
         if not question:
             raise ValueError("Вопрос не может быть пустым")
 
+        calls = (
+            self._settings.max_retrieval_attempts
+            + self._settings.max_answer_attempts
+        )
         result = self._graph.invoke(
             {"query": question},
-            config={"recursion_limit": 30},
+            config={"recursion_limit": max(30, 4 + 2 * calls)},
         )
         return self._to_result(result)
 

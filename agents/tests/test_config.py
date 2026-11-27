@@ -18,17 +18,23 @@ class SettingsTest(unittest.TestCase):
     def test_default_limits(self) -> None:
         settings = get_settings()
 
+        self.assertEqual(settings.max_subqueries, 4)
+        self.assertEqual(settings.max_chunks_per_subquery, 5)
         self.assertEqual(settings.max_retrieval_attempts, 5)
         self.assertEqual(settings.max_rewrite_subqueries_per_round, 4)
         self.assertEqual(settings.max_total_llm_calls, 30)
-        self.assertEqual(settings.max_total_tokens_per_question, 40000)
-        self.assertEqual(settings.max_total_tokens_soft, 30000)
+        self.assertEqual(settings.max_total_tokens_per_question, 60000)
+        self.assertEqual(settings.max_total_tokens_soft, 45000)
         self.assertEqual(settings.history_limit, 8)
 
     def test_dataclass_defaults_match_get_settings(self) -> None:
         direct = Settings()
         resolved = get_settings()
 
+        self.assertEqual(
+            direct.max_chunks_per_subquery,
+            resolved.max_chunks_per_subquery,
+        )
         self.assertEqual(
             direct.max_retrieval_attempts,
             resolved.max_retrieval_attempts,
@@ -55,6 +61,7 @@ class SettingsTest(unittest.TestCase):
             os.environ,
             {
                 "MAX_REWRITE_SUBQUERIES_PER_ROUND": "1",
+                "MAX_CHUNKS_PER_SUBQUERY": "3",
                 "MAX_TOTAL_TOKENS_PER_QUESTION": "18000",
                 "MAX_TOTAL_TOKENS_SOFT": "12000",
                 "HISTORY_LIMIT": "6",
@@ -63,6 +70,7 @@ class SettingsTest(unittest.TestCase):
             settings = get_settings()
 
         self.assertEqual(settings.max_rewrite_subqueries_per_round, 1)
+        self.assertEqual(settings.max_chunks_per_subquery, 3)
         self.assertEqual(settings.max_total_tokens_per_question, 18000)
         self.assertEqual(settings.max_total_tokens_soft, 12000)
         self.assertEqual(settings.history_limit, 6)
@@ -77,6 +85,8 @@ class SettingsTest(unittest.TestCase):
     def test_positive_limits_are_validated(self) -> None:
         with self.assertRaises(ValueError):
             Settings(max_rewrite_subqueries_per_round=0)
+        with self.assertRaises(ValueError):
+            Settings(max_chunks_per_subquery=0)
         with self.assertRaises(ValueError):
             Settings(max_retrieval_attempts=0)
 

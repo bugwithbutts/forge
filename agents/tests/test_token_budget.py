@@ -148,30 +148,15 @@ class ChatCompletionBudgetTest(unittest.TestCase):
         self.assertEqual(result, "ответ")
         self.assertEqual(usage[0].total_tokens, 15)
 
-    def test_configured_max_tokens_caps_explicit_limit(self) -> None:
-        fake_llm = SimpleNamespace(
-            invoke=Mock(return_value=SimpleNamespace(content="ответ"))
-        )
-        with (
-            patch("agents.llm.ChatOpenAI", return_value=fake_llm) as chat_openai,
-        ):
-            _chat_completion(
-                settings=make_settings(llm_max_tokens=64),
-                messages=[SystemMessage(content="промпт")],
-                max_tokens=500,
-            )
-
-        self.assertEqual(chat_openai.call_args.kwargs["max_tokens"], 64)
-
-    def test_configured_max_tokens_is_used_in_budget_check(self) -> None:
+    def test_explicit_max_tokens_is_used_in_budget_check(self) -> None:
         fake_llm = SimpleNamespace(
             invoke=Mock(return_value=SimpleNamespace(content="ответ"))
         )
         with patch("agents.llm.ChatOpenAI", return_value=fake_llm) as chat_openai:
             result = _chat_completion(
-                settings=make_settings(llm_max_tokens=100),
+                settings=make_settings(),
                 messages=[SystemMessage(content="а" * 1000)],
-                max_tokens=500,
+                max_tokens=100,
                 budget_remaining=700,
             )
 

@@ -77,7 +77,9 @@ def build_graph(
     graph = StateGraph(AgentState)
     graph.add_node("parse_dialog", _traced("parse_dialog", make_parse_dialog_node()))
     graph.add_node("understand", _traced("understand", make_understand_node(settings)))
-    graph.add_node("retrieve", _traced("retrieve", make_retrieve_node(rag_client)))
+    graph.add_node(
+        "retrieve", _traced("retrieve", make_retrieve_node(rag_client, settings))
+    )
     graph.add_node("grade", _traced("grade", make_grade_node(settings)))
     graph.add_node("rewrite", _traced("rewrite", make_rewrite_node(settings)))
     graph.add_node("generate", _traced("generate", make_generate_node(settings)))
